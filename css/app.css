@@ -123,3 +123,9 @@ body.student{background:var(--bg)}
   .layout{flex-direction:column} .side{width:100%;height:auto;position:static} .side nav{display:flex;flex-wrap:wrap} .who{display:flex;gap:1rem;align-items:center}
   .grid2,.grid3,.stats,.live-body{grid-template-columns:1fr} main{padding:1rem}
 }
+.share-link{margin-top:.6rem;border-top:1px solid rgba(255,255,255,.12);padding-top:.8rem!important}
+.share-grid{display:grid;grid-template-columns:minmax(0,360px) 1fr;gap:1.4rem;align-items:start}
+.share-qr{background:#fff;text-align:center} .share-qr svg{width:100%;height:auto;max-width:360px}
+.share-qr:fullscreen{display:flex;flex-direction:column;align-items:center;justify-content:center} .share-qr:fullscreen svg{width:80vh;max-width:80vh}
+.btn-row{display:flex;flex-wrap:wrap;gap:.5rem;margin:.6rem 0}
+@media (max-width:900px){.share-grid{grid-template-columns:1fr}}
