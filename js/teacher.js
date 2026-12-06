@@ -146,7 +146,8 @@
       <aside class="side">
         <div class="brand"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(state.settings.institution_name || "")}</span></div></div>
         <nav>${TABS.filter((t) => !t.admin || isAdmin).map((t) =>
-          `<a href="#" data-tab="${t.id}" class="${state.tab === t.id ? "active" : ""}"><span>${t.icon}</span>${t.label}</a>`).join("")}</nav>
+          `<a href="#" data-tab="${t.id}" class="${state.tab === t.id ? "active" : ""}"><span>${t.icon}</span>${t.label}</a>`).join("")}
+          <a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student link</a></nav>
         <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(state.me.role === "admin" ? "Administrator" : "Faculty")}
           ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : ""}</span>
           <button class="btn ghost small" id="logout">Log out</button></div>
@@ -158,6 +159,7 @@
       state.tab = a.dataset.tab; renderShell();
     }));
     $("#logout").onclick = logout;
+    $("#shareLink").onclick = (e) => { e.preventDefault(); shareStudentLink(); };
     const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, audit: viewAudit, admin: viewAdmin };
     (views[state.tab] || viewAttend)();
   }
@@ -187,6 +189,62 @@
       return true;
     }
     return false;
+  }
+
+
+  // ================================================================ SHARE STUDENT LINK
+  function studentLink() {
+    const u = new URL(location.href);
+    u.hash = ""; u.search = "";
+    u.pathname = u.pathname.replace(/[^/]*$/, "") + "student.html";
+    return u.href;
+  }
+
+  function shareStudentLink() {
+    const link = studentLink();
+    const inst = state.settings.institution_name || "";
+    const msg = `*SAMS – Attendance App${inst ? " (" + inst + ")" : ""}*
+1. Open this link on *your own phone*: ${link}
+2. Android (Chrome): tap ⋮ → *Add to Home screen / Install app*.
+   iPhone (Safari): tap Share → *Add to Home Screen*, then open SAMS from the new icon.
+3. Open SAMS → *New registration* → select batch, enter roll number, the mobile number/email given to the college, and create a password.
+4. This phone becomes your registered device – attendance can be marked only from it.
+5. In class: tap *Scan QR* and scan the code shown on the screen.
+⚠️ Do not register on a friend's phone. Changing your phone later needs teacher approval.`;
+    const qr = window.qrcode(0, "M"); qr.addData(link); qr.make();
+    const svg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+    const copy = async (text, what) => {
+      try { await navigator.clipboard.writeText(text); toast(what + " copied", "success"); }
+      catch (e) { prompt("Copy this:", text); }
+    };
+    const m = modal({
+      title: "Share the student app", wide: true,
+      body: `<div class="share-grid">
+          <div class="share-qr" id="shareQr">${svg}<p class="qr-hint">Scan to open <b>SAMS Student</b></p></div>
+          <div>
+            <label>Student link<input id="slink" value="${esc(link)}" readonly></label>
+            <div class="btn-row"><button class="btn primary" id="cpLink">Copy link</button>
+              <button class="btn" id="cpMsg">Copy WhatsApp message</button>
+              <a class="btn" id="waBtn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Open in WhatsApp</a></div>
+            <div class="btn-row"><button class="btn" id="fsQr">⛶ Show QR full screen</button><button class="btn" id="dlQr">⬇ Download QR image</button></div>
+            <p class="small muted">Import the student list first (Students &amp; devices). Students can register only if their roll number and mobile/email are on that list.</p>
+          </div></div>`
+    });
+    $("#cpLink", m.el).onclick = () => copy(link, "Link");
+    $("#cpMsg", m.el).onclick = () => copy(msg, "Message");
+    $("#fsQr", m.el).onclick = () => { const p = $("#shareQr", m.el); (p.requestFullscreen || p.webkitRequestFullscreen).call(p); };
+    $("#dlQr", m.el).onclick = () => {
+      const size = 1000, img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas"); c.width = size; c.height = size + 120;
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, size, size);
+        g.fillStyle = "#1e3a5f"; g.font = "bold 44px Segoe UI, Arial"; g.textAlign = "center";
+        g.fillText("SAMS Student – scan to open", size / 2, size + 60);
+        c.toBlob((b) => S.download("SAMS_student_link_QR.png", b));
+      };
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent($("#shareQr svg", m.el).outerHTML);
+    };
   }
 
   // ================================================================ TAKE ATTENDANCE
