@@ -1,0 +1,269 @@
+/* SAMS - Student app (works in any phone browser; can be installed to home screen) */
+(function () {
+  const S = window.SAMS;
+  const { $, $$, esc, toast, modal, rpc, options, pct, pctText, fmtDate, fmtDateTime } = S;
+  const app = $("#app");
+  const st = { token: localStorage.getItem("sams_st_token"), me: null, tab: "home", scanner: null, lastUnread: null, poll: null };
+
+  // ---------- device identity ----------
+  function deviceId() {
+    let id = localStorage.getItem("sams_device_id");
+    if (!id) {
+      const rnd = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+      id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)) + "-" + rnd;
+      localStorage.setItem("sams_device_id", id);
+    }
+    return id;
+  }
+  function deviceLabel() {
+    const ua = navigator.userAgent;
+    const os = /Android ([\d.]+)/.exec(ua) ? "Android " + /Android ([\d.]+)/.exec(ua)[1]
+      : /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : "Other";
+    const model = (/Android [\d.]+; ([^;)]+)/.exec(ua) || [])[1] || "";
+    const br = /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /CriOS|Chrome/.test(ua) ? "Chrome" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Safari/.test(ua) ? "Safari" : "Browser";
+    const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone ? " (app)" : "";
+    return `${os}${model ? " · " + model.trim() : ""} · ${br}${standalone} · ${screen.width}x${screen.height}`;
+  }
+
+  async function call(name, args) {
+    try { return await rpc(name, { p_token: st.token, ...args }); }
+    catch (e) { if (/SESSION_EXPIRED/.test(e.message || "")) { logout(true); throw new Error("Please log in again."); } throw e; }
+  }
+
+  // ---------- boot ----------
+  async function boot() {
+    S.registerSW();
+    if (!S.configured) { app.innerHTML = `<div class="auth-card"><h1>SAMS is not set up yet</h1><p>Ask your teacher for the correct link.</p></div>`; return; }
+    if (!st.token) return renderAuth("login");
+    try { st.me = await call("student_me"); } catch (e) { if (!st.token) return; toast(S.errMsg(e), "error"); return renderOffline(); }
+    st.lastUnread = st.me.unread;
+    renderShell();
+    startPolling();
+  }
+
+  function renderOffline() {
+    app.innerHTML = `<div class="auth-card"><img src="icons/sams-192.png" class="logo" alt=""><h1>No connection</h1>
+      <p>SAMS needs internet (mobile data is fine) to mark attendance.</p><button class="btn primary block" id="rt">Try again</button></div>`;
+    $("#rt").onclick = boot;
+  }
+
+  // ---------- login / registration ----------
+  async function renderAuth(mode) {
+    const iOS = /iPhone|iPad/.test(navigator.userAgent);
+    const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    let batches = [];
+    if (mode === "register") { try { batches = await rpc("public_batches"); } catch (e) { toast(S.errMsg(e), "error"); } }
+    app.innerHTML = `<div class="auth-card student">
+      <img src="icons/sams-192.png" class="logo" alt="SAMS"><h1>SAMS</h1><p class="muted">Smart Attendance Management System</p>
+      <div class="seg"><button class="${mode === "login" ? "on" : ""}" data-m="login">Login</button><button class="${mode === "register" ? "on" : ""}" data-m="register">New registration</button></div>
+      ${iOS && !standalone ? `<div class="note small">iPhone: first tap <b>Share → Add to Home Screen</b>, open SAMS from the home-screen icon, and register/log in <b>there</b>. Otherwise your phone may be treated as a new device.</div>` : ""}
+      ${mode === "login" ? `<form id="f">
+          <label>Mobile number / email / roll no<input name="id" required autocomplete="username"></label>
+          <label>Password<input name="pw" type="password" required autocomplete="current-password"></label>
+          <button class="btn primary block big">Log in</button></form>
+          <p class="small muted">Forgot password or changed phone? Meet your teacher – they will reset your registration.</p>`
+        : `<form id="f">
+          <label>MBBS batch<select name="batch" required>${options(batches, "id", "name", (batches[0] || {}).id, "Select batch")}</select></label>
+          <label>Roll number<input name="roll" required></label>
+          <label>Mobile number or email (as in college records)<input name="contact" required></label>
+          <label>Create password (min 6)<input name="pw" type="password" minlength="6" required autocomplete="new-password"></label>
+          <label>Confirm password<input name="pw2" type="password" minlength="6" required autocomplete="new-password"></label>
+          <button class="btn primary block big">Register this phone</button></form>
+          <p class="small muted">This phone will be your registered device. Attendance can be marked only from it.</p>`}
+    </div>`;
+    $$("[data-m]").forEach((b) => (b.onclick = () => renderAuth(b.dataset.m)));
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const btn = $("button[type=submit],form button", e.target); btn.disabled = true;
+      try {
+        let r;
+        if (mode === "login") {
+          r = await rpc("student_login", { p_identifier: f.get("id"), p_password: f.get("pw"), p_device_id: deviceId(), p_device_label: deviceLabel() });
+          if (!r.ok) throw new Error(r.error);
+        } else {
+          if (f.get("pw") !== f.get("pw2")) throw new Error("Passwords do not match");
+          r = await rpc("student_register", { p_batch_id: Number(f.get("batch")), p_roll_no: f.get("roll"), p_contact: f.get("contact"),
+            p_password: f.get("pw"), p_device_id: deviceId(), p_device_label: deviceLabel() });
+        }
+        st.token = r.token; localStorage.setItem("sams_st_token", r.token);
+        if (r.device === "pending") toast("This is a new phone. A change request was sent to your teacher.", "warn", 7000);
+        else toast(`Welcome, ${r.name}`, "success");
+        boot();
+      } catch (er) { toast(S.errMsg(er), "error", 6000); btn.disabled = false; }
+    };
+  }
+
+  async function logout(silent) {
+    stopScanner(); clearInterval(st.poll);
+    if (!silent && st.token) { try { await rpc("student_logout", { p_token: st.token }); } catch (e) { /* ignore */ } }
+    st.token = null; st.me = null; localStorage.removeItem("sams_st_token");
+    renderAuth("login");
+  }
+
+  // ---------- shell ----------
+  function renderShell() {
+    const me = st.me;
+    app.innerHTML = `<div class="m-app">
+      <header class="m-head"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(me.name)} · ${esc(me.roll_no)}</span></div></header>
+      ${me.device !== "active" ? `<div class="banner warn">⚠ This phone is not your registered device${me.device === "pending" ? " – change request is waiting for teacher approval" : ""}. You can view attendance but cannot mark it.</div>` : ""}
+      <section id="view" class="m-view"></section>
+      <nav class="m-nav">
+        ${[["home", "⌂", "Home"], ["month", "▦", "Monthly"], ["alerts", "🔔", "Alerts"], ["profile", "☺", "Profile"]].map(([id, ic, lb]) =>
+          `<button data-t="${id}" class="${st.tab === id ? "on" : ""}"><span>${ic}${id === "alerts" && me.unread ? `<i class="badge">${me.unread}</i>` : ""}</span>${lb}</button>`).join("")}
+      </nav></div>`;
+    $$("[data-t]").forEach((b) => (b.onclick = () => { st.tab = b.dataset.t; renderShell(); }));
+    ({ home: vHome, month: vMonth, alerts: vAlerts, profile: vProfile })[st.tab]();
+  }
+
+  // ---------- home ----------
+  async function vHome() {
+    const v = $("#view");
+    v.innerHTML = `<button class="scan-btn" id="scan" ${st.me.device !== "active" ? "disabled" : ""}><span>⌖</span>Scan QR to mark attendance</button>
+      <div id="sum"><p class="muted center">Loading your attendance…</p></div>`;
+    $("#scan").onclick = openScanner;
+    try {
+      const data = await call("student_summary");
+      $("#sum").innerHTML = data.length ? data.map(deptCard).join("") : `<div class="card"><p class="muted">No attendance recorded yet.</p></div>`;
+    } catch (e) { $("#sum").innerHTML = `<p class="muted center">${esc(S.errMsg(e))}</p>`; }
+  }
+
+  function deptCard(d) {
+    let tp = 0, tt = 0, pp = 0, ptt = 0;
+    d.rows.forEach((r) => { if (r.category === "practical") { pp += r.present; ptt += r.total; } else { tp += r.present; tt += r.total; } });
+    const th = pct(tp, tt), pr = pct(pp, ptt);
+    const ring = (val, thr, label) => val === null ? "" : `<div class="ring ${val < thr ? "bad" : val < thr + 5 ? "warn" : "good"}" style="--p:${val}">
+      <b>${val.toFixed(0)}%</b><span>${label}</span><small>need ${thr}%</small></div>`;
+    const short = (th !== null && th < d.theory_threshold) || (pr !== null && pr < d.practical_threshold);
+    return `<div class="card dept ${short ? "short" : ""}"><h3>${esc(d.department)}</h3>
+      <div class="rings">${ring(th, d.theory_threshold, "Theory")}${ring(pr, d.practical_threshold, "Practical")}</div>
+      ${short ? `<p class="warn-text">⚠ Attendance shortage – attend all classes to become eligible.</p>` : ""}
+      <table class="tbl small">${d.rows.map((r) => `<tr><td>${esc(r.label)}</td><td>${r.present}/${r.total}</td><td>${pctText(pct(r.present, r.total))}</td></tr>`).join("")}</table></div>`;
+  }
+
+  // ---------- scanner ----------
+  async function openScanner() {
+    const ov = document.createElement("div");
+    ov.className = "scan-overlay";
+    ov.innerHTML = `<div class="scan-top"><b>Point camera at the QR on the screen</b><button class="icon-btn light" id="sx">✕</button></div>
+      <div id="reader"></div><p class="scan-tip">Hold steady · the code changes every few seconds</p>`;
+    document.body.appendChild(ov);
+    $("#sx").onclick = () => { stopScanner(); ov.remove(); };
+    let busy = false;
+    try {
+      st.scanner = new Html5Qrcode("reader", { verbose: false });
+      await st.scanner.start({ facingMode: "environment" }, { fps: 12, qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.85); return { width: s, height: s }; } },
+        async (text) => {
+          if (busy) return; busy = true;
+          await stopScanner();
+          ov.remove();
+          submitScan(text);
+        }, () => {});
+    } catch (e) {
+      ov.remove(); stopScanner();
+      toast("Camera not available. Allow camera permission for this site in browser settings.", "error", 7000);
+    }
+  }
+  async function stopScanner() {
+    if (st.scanner) { try { await st.scanner.stop(); st.scanner.clear(); } catch (e) { /* already stopped */ } st.scanner = null; }
+  }
+
+  async function submitScan(text) {
+    const res = document.createElement("div");
+    res.className = "result-overlay";
+    res.innerHTML = `<div class="spinner"></div><p>Marking attendance…</p>`;
+    document.body.appendChild(res);
+    let r;
+    try { r = await call("mark_attendance", { p_qr: text }); } catch (e) { r = { ok: false, message: S.errMsg(e) }; }
+    if (navigator.vibrate) navigator.vibrate(r.ok ? 120 : [80, 60, 80]);
+    res.className = "result-overlay " + (r.ok ? "ok" : "bad");
+    res.innerHTML = `<div class="big-icon">${r.ok ? "✓" : "✕"}</div><h2>${esc(r.message)}</h2>
+      ${r.detail ? `<p>${esc(r.detail)}</p>` : ""}${r.time ? `<p class="small">at ${esc(r.time)}</p>` : ""}
+      <button class="btn block big light" id="rc">${r.ok ? "Done" : "Try again"}</button>`;
+    $("#rc").onclick = () => { res.remove(); if (!r.ok) openScanner(); else { st.tab = "home"; refreshMe().then(renderShell); } };
+  }
+
+  // ---------- monthly ----------
+  async function vMonth() {
+    const v = $("#view");
+    const ym = st.month || S.thisMonth();
+    v.innerHTML = `<div class="card"><label>Month<input type="month" id="mo" value="${ym}" max="${S.thisMonth()}"></label><div id="ml"><p class="muted">Loading…</p></div></div>`;
+    $("#mo").onchange = (e) => { st.month = e.target.value; vMonth(); };
+    try {
+      const [from, to] = S.monthRange(ym);
+      const list = await call("student_attendance", { p_from: from, p_to: to });
+      const byType = {};
+      list.forEach((x) => { if (x.status === "open") return; const k = x.department + " · " + x.type_label;
+        byType[k] = byType[k] || { p: 0, t: 0 }; byType[k].t++; if (x.status === "present") byType[k].p++; });
+      const P = list.filter((x) => x.status === "present").length, T = list.filter((x) => x.status !== "open").length;
+      $("#ml").innerHTML = list.length ? `<div class="month-total"><b>${P}/${T}</b> classes attended in ${esc(S.monthLabel(ym))} (${pctText(pct(P, T))})</div>
+        <table class="tbl small">${Object.entries(byType).map(([k, c]) => `<tr><td>${esc(k)}</td><td>${c.p}/${c.t}</td><td>${pctText(pct(c.p, c.t))}</td></tr>`).join("")}</table>
+        <h3>Day-wise</h3><ul class="daylist">${list.map((x) => `<li class="${x.status}"><span class="d">${fmtDate(x.date)}<small>${esc(x.time)}</small></span>
+          <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
+          <span class="s">${x.status === "present" ? "Present" : x.status === "open" ? "Open" : "Absent"}</span></li>`).join("")}</ul>`
+        : `<p class="muted">No classes recorded in this month.</p>`;
+    } catch (e) { $("#ml").innerHTML = `<p class="muted">${esc(S.errMsg(e))}</p>`; }
+  }
+
+  // ---------- alerts ----------
+  async function vAlerts() {
+    const v = $("#view");
+    const canNotify = "Notification" in window;
+    v.innerHTML = `${canNotify && Notification.permission !== "granted" ? `<div class="card"><p class="small">Get a pop-up when your attendance is marked or if you have a shortage.</p>
+      <button class="btn block" id="en">Enable notifications</button></div>` : ""}<div id="nl"><p class="muted center">Loading…</p></div>`;
+    const en = $("#en"); if (en) en.onclick = async () => { const p = await Notification.requestPermission(); toast(p === "granted" ? "Notifications enabled" : "Permission not given"); vAlerts(); };
+    try {
+      const list = await call("student_notifications");
+      $("#nl").innerHTML = list.length ? list.map((n) => `<div class="notif ${n.kind} ${n.is_read ? "" : "unread"}"><b>${esc(n.title)}</b>
+        <p>${esc(n.body || "")}</p><small>${fmtDateTime(n.created_at)}</small></div>`).join("") : `<p class="muted center">No notifications yet.</p>`;
+      if (st.me.unread) { await call("student_mark_read"); st.me.unread = 0; st.lastUnread = 0; const b = $(".badge"); if (b) b.remove(); }
+    } catch (e) { $("#nl").innerHTML = `<p class="muted center">${esc(S.errMsg(e))}</p>`; }
+  }
+
+  // ---------- profile ----------
+  function vProfile() {
+    const me = st.me;
+    $("#view").innerHTML = `<div class="card"><h3>${esc(me.name)}</h3>
+      <table class="tbl small"><tr><td>Roll no</td><td>${esc(me.roll_no)}</td></tr><tr><td>Batch</td><td>${esc(me.batch)}</td></tr>
+      <tr><td>Mobile</td><td>${esc(me.mobile || "–")}</td></tr><tr><td>Email</td><td>${esc(me.email || "–")}</td></tr>
+      <tr><td>This phone</td><td>${me.device === "active" ? "✓ Registered device" : me.device === "pending" ? "Change request pending" : "Not registered"}</td></tr></table></div>
+      <div class="card"><h3>Change password</h3><form id="pf"><label>Current<input type="password" name="o" required></label>
+        <label>New (min 6)<input type="password" name="n" minlength="6" required></label><button class="btn block">Update password</button></form></div>
+      <div class="card small"><b>Changed your phone?</b> Log in on the new phone – a request goes to your teacher automatically. Meet your teacher to get it approved.</div>
+      <button class="btn danger block" id="lo">Log out</button>`;
+    $("#pf").onsubmit = async (e) => { e.preventDefault(); const f = new FormData(e.target);
+      try { await call("student_change_password", { p_old: f.get("o"), p_new: f.get("n") }); toast("Password changed", "success"); e.target.reset(); }
+      catch (er) { toast(S.errMsg(er), "error"); } };
+    $("#lo").onclick = () => modal({ title: "Log out?", body: "<p>You will need your password to log in again on this phone.</p>",
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Log out", kind: "danger", onClick: (c) => { c(); logout(); } }] });
+  }
+
+  // ---------- background refresh + local notifications ----------
+  async function refreshMe() {
+    try {
+      const me = await call("student_me");
+      const prev = st.lastUnread;
+      st.me = me; st.lastUnread = me.unread;
+      if (prev !== null && me.unread > prev) notifyNew();
+      const btn = $("[data-t=alerts] span");
+      if (btn) btn.innerHTML = "🔔" + (me.unread ? `<i class="badge">${me.unread}</i>` : "");
+    } catch (e) { /* offline */ }
+  }
+  async function notifyNew() {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      const list = await call("student_notifications");
+      const n = list.find((x) => !x.is_read); if (!n) return;
+      const reg = await navigator.serviceWorker.getRegistration();
+      const opts = { body: n.body || "", icon: "icons/sams-192.png", badge: "icons/sams-192.png", tag: "sams-" + n.id };
+      if (reg) reg.showNotification(n.title, opts); else new Notification(n.title, opts);
+    } catch (e) { /* ignore */ }
+  }
+  function startPolling() {
+    clearInterval(st.poll);
+    st.poll = setInterval(() => { if (document.visibilityState === "visible") refreshMe(); }, 30000);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && st.token) refreshMe(); });
+  }
+
+  boot();
+})();
