@@ -84,7 +84,7 @@
         <label>Full name<input name="name" required></label>
         <label>Email<input name="email" type="email" required></label>
         <label>Mobile<input name="mobile" inputmode="tel"></label>
-        <label>Department<select name="dept">${options(depts, "id", "name", "", depts.length ? "Select department" : "(admin will add departments)")}</select></label>
+        <label>Department<select name="dept" ${depts.length ? "required" : ""}>${options(depts, "id", "name", "", depts.length ? "Select your department" : "(admin will add departments)")}</select></label>
         <label>Password (min 8)<input name="password" type="password" minlength="8" required></label>
         <button class="btn primary block">Create account</button>
       </form>
@@ -132,24 +132,45 @@
 
   // ================================================================ shell
   const TABS = [
-    { id: "attend", label: "Take attendance", icon: "▣" },
-    { id: "sessions", label: "Sessions & corrections", icon: "☰" },
-    { id: "reports", label: "Reports", icon: "▤" },
-    { id: "students", label: "Students & devices", icon: "☺" },
-    { id: "audit", label: "Audit trail", icon: "⚑" },
-    { id: "admin", label: "Administration", icon: "⚙", admin: true }
+    { id: "attend", label: "Take attendance", icon: "▣", roles: ["admin", "faculty"] },
+    { id: "sessions", label: "Sessions & corrections", icon: "☰", roles: ["admin", "faculty", "viewer"] },
+    { id: "reports", label: "Reports", icon: "▤", roles: ["admin", "faculty", "viewer"] },
+    { id: "students", label: "Students & devices", icon: "☺", roles: ["admin"] },
+    { id: "audit", label: "Audit trail", icon: "⚑", roles: ["admin", "faculty", "viewer"] },
+    { id: "admin", label: "Administration", icon: "⚙", roles: ["admin"] }
   ];
+  const ROLE_LABEL = { admin: "Administrator", faculty: "Faculty", viewer: "Dean office viewer" };
+
+  // ----- role helpers -----
+  const role = () => state.me.role;
+  const isAdminRole = () => role() === "admin";
+  const isViewer = () => role() === "viewer";
+  // departments this user may SEE
+  function viewDepts() {
+    if (role() === "admin") return state.departments;
+    if (role() === "viewer" && !state.me.department_id) return state.departments;
+    return state.departments.filter((d) => d.id === state.me.department_id);
+  }
+  // departments this user may TAKE / CORRECT attendance for
+  function takeDepts() {
+    if (role() === "admin") return state.departments;
+    if (role() === "faculty") return state.departments.filter((d) => d.id === state.me.department_id);
+    return [];
+  }
+  const canTake = (deptId) => takeDepts().some((d) => d.id === Number(deptId));
+  const canCombined = () => role() === "admin" || (role() === "viewer" && !state.me.department_id);
 
   function renderShell() {
-    const isAdmin = state.me.role === "admin";
+    const myTabs = TABS.filter((t) => t.roles.includes(role()));
+    if (!myTabs.some((t) => t.id === state.tab)) state.tab = myTabs.some((t) => t.id === "reports") && isViewer() ? "reports" : myTabs[0].id;
     app.innerHTML = `<div class="layout">
       <aside class="side">
         <div class="brand"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(state.settings.institution_name || "")}</span></div></div>
-        <nav>${TABS.filter((t) => !t.admin || isAdmin).map((t) =>
+        <nav>${myTabs.map((t) =>
           `<a href="#" data-tab="${t.id}" class="${state.tab === t.id ? "active" : ""}"><span>${t.icon}</span>${t.label}</a>`).join("")}
-          <a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student link</a></nav>
-        <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(state.me.role === "admin" ? "Administrator" : "Faculty")}
-          ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : ""}</span>
+          ${isViewer() ? "" : `<a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student link</a>`}</nav>
+        <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(ROLE_LABEL[role()] || role())}
+          ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : isViewer() ? " · All departments" : ""}</span>
           <button class="btn ghost small" id="logout">Log out</button></div>
       </aside>
       <main id="main"></main></div>`;
@@ -159,7 +180,7 @@
       state.tab = a.dataset.tab; renderShell();
     }));
     $("#logout").onclick = logout;
-    $("#shareLink").onclick = (e) => { e.preventDefault(); shareStudentLink(); };
+    const sl = $("#shareLink"); if (sl) sl.onclick = (e) => { e.preventDefault(); shareStudentLink(); };
     const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, audit: viewAudit, admin: viewAdmin };
     (views[state.tab] || viewAttend)();
   }
@@ -169,11 +190,12 @@
   const typeLabel = (c) => S.typeLabel(c, state.types);
   const activeBatches = () => state.batches.filter((b) => b.active);
 
-  function deptSelect(name = "dept", selected, allowAll = false) {
-    const lock = state.me.role !== "admin" && state.me.department_id && name === "dept_start";
-    const list = lock ? state.departments.filter((d) => d.id === state.me.department_id) : state.departments;
-    const def = selected ?? state.me.department_id ?? (list.length === 1 ? list[0].id : null);
-    return `<select name="${name}" required>${options(list, "id", "name", def, allowAll ? "" : "Select department")}</select>`;
+  // mode "take" = departments where the user may take attendance; "view" = departments the user may see
+  function deptSelect(name = "dept", selected, mode = "view", withCombined = false) {
+    const list = mode === "take" ? takeDepts() : viewDepts();
+    const def = selected ?? state.me.department_id ?? (withCombined || !list.length ? null : list[0].id);
+    const combined = withCombined && canCombined() && list.length > 1 ? `<option value="ALL">All departments (combined)</option>` : "";
+    return `<select name="${name}" required>${list.length > 1 ? `<option value="">Select department</option>` : ""}${combined}${options(list, "id", "name", def)}</select>`;
   }
   const batchSelect = (name = "batch", selected) =>
     `<select name="${name}" required>${options(activeBatches(), "id", "name", selected ?? (activeBatches()[0] || {}).id, "Select batch")}</select>`;
@@ -181,6 +203,15 @@
     `<select name="${name}" required>${options(state.types, "code", "label", selected || "theory")}</select>`;
 
   function needMasters(main) {
+    if (role() === "faculty" && !state.me.department_id) {
+      main.innerHTML = `<div class="card"><h2>No department assigned</h2><p>Your faculty account does not have a department yet.
+        Please ask the SAMS administrator to assign your department in <b>Administration → Faculty accounts</b>.</p></div>`;
+      return true;
+    }
+    if (state.departments.length && !viewDepts().length) {
+      main.innerHTML = `<div class="card"><h2>No department access</h2><p>Please ask the SAMS administrator to check your account.</p></div>`;
+      return true;
+    }
     if (!state.departments.length || !state.batches.length) {
       main.innerHTML = `<div class="card"><h2>Welcome to SAMS</h2><p>Before taking attendance, the administrator must add at least one
         <b>department</b> and one <b>MBBS batch</b>, then import the student list.</p>
@@ -258,7 +289,7 @@
       <div class="grid2">
       <form class="card" id="start">
         <h2>Start a new class</h2>
-        <label>Department${deptSelect("dept_start")}</label>
+        <label>Department${deptSelect("dept_start", null, "take")}</label>
         <label>MBBS batch${batchSelect()}</label>
         <label>Session type${typeSelect()}</label>
         <label>Topic (optional)<input name="topic" placeholder="e.g. Cardiac cycle"></label>
@@ -511,8 +542,16 @@
     return { types, rows, dept: d, batch: sum.batch };
   }
 
+  // Excel sheet names: max 31 chars, no []:*?/\
+  const sheetName = (t) => t.replace(/[\[\]:*?/\\]/g, " ").slice(0, 31);
+
   function exportSummaryExcel(B, reg, periodText) {
     const wb = XLSX.utils.book_new();
+    addSummarySheets(wb, B, reg, periodText, "");
+    XLSX.writeFile(wb, S.safeName(`SAMS ${B.dept.name} ${B.batch} ${periodText}`) + ".xlsx");
+  }
+
+  function addSummarySheets(wb, B, reg, periodText, prefix) {
     const header = ["Roll No", "Name"];
     B.types.forEach((t) => header.push(`${t.label} (P/T)`, `${t.label} %`));
     header.push(`Theory group % (req ${B.dept.theory_threshold}%)`, `Practical group % (req ${B.dept.practical_threshold}%)`, "Status");
@@ -526,7 +565,7 @@
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!cols"] = [{ wch: 12 }, { wch: 28 }, ...B.types.flatMap(() => [{ wch: 13 }, { wch: 10 }]), { wch: 16 }, { wch: 18 }, { wch: 24 }];
-    XLSX.utils.book_append_sheet(wb, ws, "Summary");
+    XLSX.utils.book_append_sheet(wb, ws, sheetName(prefix ? `${prefix} Summary` : "Summary"));
 
     if (reg && reg.sessions.length) {
       const h1 = ["Roll No", "Name", ...reg.sessions.map((s) => `${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${typeLabel(s.type)}${s.time ? " " + s.time : ""}`)];
@@ -534,11 +573,102 @@
       reg.students.forEach((st) => raoa.push([st.roll_no, st.full_name, ...reg.sessions.map((s) => st.marks[s.id] || (s.status === "open" ? "open" : "-"))]));
       const rs = XLSX.utils.aoa_to_sheet(raoa);
       rs["!cols"] = [{ wch: 12 }, { wch: 28 }, ...reg.sessions.map(() => ({ wch: 9 }))];
-      XLSX.utils.book_append_sheet(wb, rs, "Register");
+      XLSX.utils.book_append_sheet(wb, rs, sheetName(prefix ? `${prefix} Register` : "Register"));
       const list = [["Date", "Time", "Type", "Topic", "Faculty", "Status"], ...reg.sessions.map((s) => [s.date, s.time, typeLabel(s.type), s.topic || "", s.faculty || "", s.status])];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(list), "Sessions");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(list), sheetName(prefix ? `${prefix} Sessions` : "Sessions"));
     }
-    XLSX.writeFile(wb, S.safeName(`SAMS ${B.dept.name} ${B.batch} ${periodText}`) + ".xlsx");
+  }
+
+  // ---------- combined "All departments" report ----------
+  function buildCombined(list) {
+    const depts = list.map(buildSummary);
+    const map = new Map();
+    depts.forEach((B) => B.rows.forEach((r) => {
+      if (!map.has(r.id)) map.set(r.id, { id: r.id, roll_no: r.roll_no, full_name: r.full_name, d: {}, shortages: [] });
+      const o = map.get(r.id);
+      o.d[B.dept.id] = r;
+      if (r.shortTheory) o.shortages.push(`${B.dept.name} (Theory)`);
+      if (r.shortPractical) o.shortages.push(`${B.dept.name} (Practical)`);
+    }));
+    const rows = [...map.values()].sort((a, b) => a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true }));
+    return { depts, rows };
+  }
+
+  function renderCombined(C, P) {
+    const cls = (v, thr) => (v === null || v === undefined ? "" : v < thr ? "bad" : v < thr + 5 ? "warn" : "good");
+    const short = C.rows.filter((r) => r.shortages.length);
+    $("#rep").innerHTML = !C.depts.length ? `<div class="card"><p class="muted">No closed classes in this period for this batch.</p></div>` : `
+      <div class="stats">
+        <div class="stat"><b>${C.rows.length}</b><span>students</span></div>
+        <div class="stat"><b>${C.depts.length}</b><span>departments with classes</span></div>
+        <div class="stat ${short.length ? "bad" : "good"}"><b>${short.length}</b><span>with shortage in any subject</span></div>
+        <div class="stat"><b>${esc(P.batchName)}</b><span>${esc(P.periodText)}</span></div>
+      </div>
+      <div class="card">
+        <div class="toolbar"><b>All departments · ${esc(P.batchName)} · ${esc(P.periodText)}</b><span class="grow"></span>
+          <label class="check"><input type="checkbox" id="onlyShort"> Shortage only</label>
+          <input id="q" placeholder="Search" style="width:140px">
+          <button class="btn small" id="cxls">⬇ Excel (all departments)</button><button class="btn small" id="cpdf">⬇ PDF overview</button></div>
+        <div class="scroll"><table class="tbl rep" id="rt">
+          <tr><th rowspan="2">Roll</th><th rowspan="2">Name</th>${C.depts.map((B) => `<th colspan="2" class="center">${esc(B.dept.name)}</th>`).join("")}<th rowspan="2">Status</th></tr>
+          <tr>${C.depts.map((B) => `<th>Theory %<br><span class="muted">req ${B.dept.theory_threshold}</span></th><th>Practical %<br><span class="muted">req ${B.dept.practical_threshold}</span></th>`).join("")}</tr>
+          ${C.rows.map((r) => `<tr data-short="${r.shortages.length ? 1 : 0}" data-q="${esc((r.roll_no + " " + r.full_name).toLowerCase())}">
+            <td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td>
+            ${C.depts.map((B) => { const x = r.d[B.dept.id]; return x
+              ? `<td class="pct ${cls(x.cat.theory.pct, B.dept.theory_threshold)}">${pctText(x.cat.theory.pct)}</td><td class="pct ${cls(x.cat.practical.pct, B.dept.practical_threshold)}">${pctText(x.cat.practical.pct)}</td>`
+              : "<td>–</td><td>–</td>"; }).join("")}
+            <td>${r.shortages.length ? `<span class="tag absent">Shortage</span> <span class="small">${esc(r.shortages.join(", "))}</span>` : `<span class="tag present">Eligible</span>`}</td></tr>`).join("")}
+        </table></div>
+        <p class="small muted">Each department uses its own thresholds. For per-class details, choose a single department.</p>
+      </div>`;
+    if (!C.depts.length) return;
+    const filter = () => {
+      const only = $("#onlyShort").checked, q = $("#q").value.toLowerCase();
+      $$("#rt tr[data-q]").forEach((tr) => (tr.style.display = (!only || tr.dataset.short === "1") && tr.dataset.q.includes(q) ? "" : "none"));
+    };
+    $("#onlyShort").onchange = filter; $("#q").oninput = filter;
+    $("#cxls").onclick = () => exportCombinedExcel(C, P).catch((e) => toast(S.errMsg(e), "error"));
+    $("#cpdf").onclick = () => exportCombinedPDF(C, P);
+  }
+
+  async function exportCombinedExcel(C, P) {
+    const wb = XLSX.utils.book_new();
+    const h1 = ["Roll No", "Name"], h0 = ["", ""];
+    C.depts.forEach((B) => { h0.push(B.dept.name, ""); h1.push(`Theory % (req ${B.dept.theory_threshold})`, `Practical % (req ${B.dept.practical_threshold})`); });
+    h0.push(""); h1.push("Status");
+    const aoa = [[state.settings.institution_name || ""], [`Attendance overview - all departments - ${P.batchName}`], [`Period: ${P.periodText}`], [], h0, h1];
+    C.rows.forEach((r) => {
+      const line = [r.roll_no, r.full_name];
+      C.depts.forEach((B) => { const x = r.d[B.dept.id]; line.push(x ? x.cat.theory.pct ?? "-" : "-", x ? x.cat.practical.pct ?? "-" : "-"); });
+      line.push(r.shortages.length ? "SHORTAGE: " + r.shortages.join(", ") : "Eligible");
+      aoa.push(line);
+    });
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, ...C.depts.flatMap(() => [{ wch: 16 }, { wch: 18 }]), { wch: 50 }];
+    ws["!merges"] = C.depts.map((B, i) => ({ s: { r: 4, c: 2 + 2 * i }, e: { r: 4, c: 3 + 2 * i } }));
+    XLSX.utils.book_append_sheet(wb, ws, "Overview");
+    for (const B of C.depts) {
+      const reg = await rpc("attendance_register", { p_department_id: B.dept.id, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+      addSummarySheets(wb, B, reg, P.periodText, B.dept.code || B.dept.name.slice(0, 12));
+    }
+    XLSX.writeFile(wb, S.safeName(`SAMS All departments ${P.batchName} ${P.periodText}`) + ".xlsx");
+  }
+
+  function exportCombinedPDF(C, P) {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(14); doc.text(state.settings.institution_name || "Smart Attendance Management System", 14, 14);
+    doc.setFontSize(11); doc.text(`Attendance overview - all departments - ${P.batchName}`, 14, 21);
+    doc.setFontSize(9); doc.text(`Period: ${P.periodText}   |   Generated: ${new Date().toLocaleString("en-IN")}`, 14, 27);
+    const head = [["Roll No", "Name", ...C.depts.flatMap((B) => [`${B.dept.name} T% (${B.dept.theory_threshold})`, `${B.dept.name} P% (${B.dept.practical_threshold})`]), "Status"]];
+    const body = C.rows.map((r) => [r.roll_no, r.full_name, ...C.depts.flatMap((B) => { const x = r.d[B.dept.id];
+      return [x ? pctText(x.cat.theory.pct) : "–", x ? pctText(x.cat.practical.pct) : "–"]; }),
+      r.shortages.length ? "SHORTAGE: " + r.shortages.join(", ") : "Eligible"]);
+    doc.autoTable({ head, body, startY: 31, styles: { fontSize: 7.5, cellPadding: 1.3 }, headStyles: { fillColor: [30, 58, 95] },
+      didParseCell: (d) => { if (d.section === "body" && C.rows[d.row.index] && C.rows[d.row.index].shortages.length) d.cell.styles.textColor = [176, 32, 32]; } });
+    const y = doc.lastAutoTable.finalY + 14;
+    doc.setFontSize(9); doc.text("Signature of Sub-Dean / Dean: ____________________", 14, Math.min(y, 195));
+    doc.save(S.safeName(`SAMS All departments ${P.batchName} ${P.periodText}`) + ".pdf");
   }
 
   function exportSummaryPDF(B, periodText, onlyShort) {
@@ -584,7 +714,7 @@
       $("#list").innerHTML = data.length ? `<table class="tbl"><tr><th>Date</th><th>Time</th><th>Type</th><th>Topic</th><th>Faculty</th><th>Status</th><th></th></tr>
         ${data.map((s) => `<tr><td>${fmtDate(s.session_date)}</td><td>${esc((s.start_time || "").slice(0, 5))}</td><td>${esc(typeLabel(s.session_type))}</td>
         <td>${esc(s.topic || "")}</td><td>${esc(s.faculty_name || "")}</td><td><span class="tag ${s.status}">${s.status}</span></td>
-        <td class="nowrap"><button class="btn small" data-open="${s.id}">Roster / correct</button>
+        <td class="nowrap"><button class="btn small" data-open="${s.id}">${canTake(s.department_id) ? "Roster / correct" : "View roster"}</button>
         <button class="btn small ghost" data-xls="${s.id}">Excel</button></td></tr>`).join("")}</table>`
         : `<p class="muted">No sessions in this period.</p>`;
       $$("[data-open]").forEach((b) => (b.onclick = () => openRoster(data.find((s) => s.id === b.dataset.open))));
@@ -594,6 +724,7 @@
   }
 
   async function openRoster(s) {
+    const editable = canTake(s.department_id);
     const draw = async (m) => {
       const r = await rpc("session_roster", { p_session: s.id });
       const P = r.students.filter((x) => x.status === "present").length;
@@ -604,7 +735,7 @@
           <td>${esc(x.roll_no)}</td><td>${esc(x.full_name)}</td>
           <td><span class="tag ${x.status || "none"}">${esc(x.status || (s.status === "open" ? "not marked" : "absent"))}</span></td>
           <td>${esc(x.method === "auto_absent" ? "" : x.method || "")}</td><td class="small">${esc(x.note || "")}</td>
-          <td><button class="btn small" data-fix="${x.id}" data-cur="${x.status || ""}">Change</button></td></tr>`).join("")}</table>`;
+          <td>${editable ? `<button class="btn small" data-fix="${x.id}" data-cur="${x.status || ""}">Change</button>` : ""}</td></tr>`).join("")}</table>`;
       $("#rq", m.el).oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#rt tr[data-q]", m.el).forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
       $$("[data-fix]", m.el).forEach((b) => (b.onclick = () => correctionDialog(s, r.students.find((x) => x.id === Number(b.dataset.fix)), () => draw(m))));
       return r;
@@ -613,8 +744,8 @@
       title: `${deptName(s.department_id)} · ${typeLabel(s.session_type)} · ${fmtDate(s.session_date)}`,
       body: `<p class="muted">Loading…</p>`, wide: true,
       actions: [
-        ...(s.status === "open" ? [{ label: "Close attendance", kind: "danger", onClick: async (c) => { const r = await rpc("close_session", { p_session: s.id }); s.status = "closed"; toast(`Closed: ${r.present} present`, "success"); draw(m); } }] : []),
-        { label: "Alternative entry", onClick: async () => { const r = await rpc("session_roster", { p_session: s.id }); alternativeEntry(s, r.students, () => draw(m)); } },
+        ...(editable && s.status === "open" ? [{ label: "Close attendance", kind: "danger", onClick: async (c) => { const r = await rpc("close_session", { p_session: s.id }); s.status = "closed"; toast(`Closed: ${r.present} present`, "success"); draw(m); } }] : []),
+        ...(editable ? [{ label: "Alternative entry", onClick: async () => { const r = await rpc("session_roster", { p_session: s.id }); alternativeEntry(s, r.students, () => draw(m)); } }] : []),
         { label: "Audit of this class", onClick: () => showAudit({ session: s.id }) },
         { label: "Close", kind: "ghost", onClick: (c) => c() }]
     });
@@ -645,7 +776,7 @@
     if (needMasters(main)) return;
     main.innerHTML = `<h1>Reports</h1>
       <form class="filters card" id="flt">
-        <label>Department${deptSelect("dept")}</label><label>Batch${batchSelect()}</label>
+        <label>Department${deptSelect("dept", null, "view", true)}</label><label>Batch${batchSelect()}</label>
         <label>Period<select name="mode"><option value="month">Month</option><option value="all">Cumulative (all to date)</option><option value="range">Custom range</option></select></label>
         <label class="m-month">Month<input type="month" name="month" value="${S.thisMonth()}"></label>
         <label class="m-range hide">From<input type="date" name="from"></label><label class="m-range hide">To<input type="date" name="to"></label>
@@ -662,8 +793,17 @@
       let from = null, to = null, periodText = "Cumulative to " + fmtDate(S.todayISO());
       if (fd.get("mode") === "month") { [from, to] = S.monthRange(fd.get("month")); periodText = S.monthLabel(fd.get("month")); }
       if (fd.get("mode") === "range") { from = fd.get("from"); to = fd.get("to"); if (!from || !to) return toast("Choose both dates", "warn"); periodText = `${fmtDate(from)} to ${fmtDate(to)}`; }
-      const dept = Number(fd.get("dept")), batch = Number(fd.get("batch"));
+      if (!fd.get("dept")) return toast("Choose a department", "warn");
+      const batch = Number(fd.get("batch"));
       $("#rep").innerHTML = `<div class="card"><p class="muted">Calculating…</p></div>`;
+      if (fd.get("dept") === "ALL") {
+        try {
+          const all = await rpc("all_departments_summary", { p_batch_id: batch, p_from: from, p_to: to });
+          renderCombined(buildCombined(all.departments), { batch, batchName: all.batch, from, to, periodText });
+        } catch (er) { toast(S.errMsg(er), "error"); }
+        return;
+      }
+      const dept = Number(fd.get("dept"));
       try {
         const sum = await rpc("attendance_summary", { p_department_id: dept, p_batch_id: batch, p_from: from, p_to: to });
         renderReport(buildSummary(sum), { dept, batch, from, to, periodText });
@@ -688,7 +828,7 @@
           <label class="check"><input type="checkbox" id="onlyShort"> Shortage only</label>
           <input id="q" placeholder="Search" style="width:140px">
           <button class="btn small" id="xls">⬇ Excel</button><button class="btn small" id="pdf">⬇ PDF</button>
-          <button class="btn small" id="pdfS">⬇ Shortage PDF</button><button class="btn small" id="alert">🔔 Send shortage alerts</button></div>
+          <button class="btn small" id="pdfS">⬇ Shortage PDF</button>${canTake(B.dept.id) ? `<button class="btn small" id="alert">🔔 Send shortage alerts</button>` : ""}</div>
         <div class="scroll"><table class="tbl rep" id="rt"><tr><th>Roll</th><th>Name</th>${B.types.map((t) => `<th>${esc(t.label)}</th>`).join("")}
           <th>Theory %</th><th>Practical %</th><th>Status</th></tr>
         ${B.rows.map((r) => `<tr data-short="${r.short ? 1 : 0}" data-q="${esc((r.roll_no + " " + r.full_name).toLowerCase())}">
@@ -713,7 +853,7 @@
     };
     $("#pdf").onclick = () => exportSummaryPDF(B, P.periodText, false);
     $("#pdfS").onclick = () => exportSummaryPDF(B, P.periodText, true);
-    $("#alert").onclick = async () => {
+    if ($("#alert")) $("#alert").onclick = async () => {
       try { const n = await rpc("send_shortage_alerts", { p_department_id: P.dept, p_batch_id: P.batch });
         toast(n ? `${n} shortage notifications sent (based on cumulative attendance).` : "No new alerts (each student is alerted at most once a week).", "success", 6000);
       } catch (e) { toast(S.errMsg(e), "error"); }
@@ -740,6 +880,7 @@
   // ================================================================ STUDENTS & DEVICES
   async function viewStudents() {
     const main = $("#main");
+    if (!isAdminRole()) { main.innerHTML = `<div class="card"><p>Only the administrator manages students and phones.</p></div>`; return; }
     if (needMasters(main)) return;
     const pend = await rpc("pending_devices").catch(() => []);
     main.innerHTML = `<h1>Students & devices</h1>
@@ -897,12 +1038,16 @@
         <tr data-new><td><input placeholder="e.g. MBBS 2025-26" data-k="name"></td><td><input type="number" data-k="start_year" style="width:80px"></td>
           <td><input type="checkbox" checked data-k="active"></td><td><button class="btn small primary" data-save>Add</button></td></tr></table></div>
       </div>
-      <div class="card"><h2>Faculty accounts</h2>
-        <p class="small muted">Faculty create their own account from the login page; approve them here.</p>
+      <div class="card"><h2>Staff accounts</h2>
+        <p class="small muted">Staff create their own account from the login page; approve them here and choose the role.<br>
+        <b>Faculty</b>: takes and sees attendance of their own department only (department required).
+        <b>Dean office viewer</b>: can only view and download – choose one department, or "All departments".
+        <b>Admin</b>: everything, including students, phones and settings.</p>
         <table class="tbl" id="st"><tr><th>Name</th><th>Email</th><th>Mobile</th><th>Department</th><th>Role</th><th>Status</th><th></th></tr>
         ${staff.map((u) => `<tr data-id="${u.user_id}" class="${u.status === "pending" ? "attention" : ""}"><td>${esc(u.full_name)}</td><td class="small">${esc(u.email)}</td><td>${esc(u.mobile || "")}</td>
-          <td><select data-k="department_id">${options(state.departments, "id", "name", u.department_id, "—")}</select></td>
-          <td><select data-k="role"><option value="faculty" ${u.role === "faculty" ? "selected" : ""}>Faculty</option><option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option></select></td>
+          <td><select data-k="department_id">${options(state.departments, "id", "name", u.department_id, "— none / All departments —")}</select></td>
+          <td><select data-k="role">${[["faculty", "Faculty"], ["viewer", "Dean office viewer"], ["admin", "Admin"]].map(([v, l]) =>
+            `<option value="${v}" ${u.role === v ? "selected" : ""}>${l}</option>`).join("")}</select></td>
           <td><select data-k="status">${["pending", "active", "disabled"].map((x) => `<option ${u.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></td>
           <td><button class="btn small" data-save>Save</button></td></tr>`).join("")}</table></div>
       <div class="card"><h2>Settings</h2>
@@ -928,6 +1073,7 @@
     bindTable("#dt", "departments"); bindTable("#bt", "batches");
     $$("#st [data-save]").forEach((b) => (b.onclick = async () => {
       const tr = b.closest("tr"); const v = rowVals(tr);
+      if (v.role === "faculty" && !v.department_id) return toast("Choose a department for this faculty account.", "warn", 5000);
       try { await rpc("admin_update_staff", { p_user: tr.dataset.id, p_role: v.role, p_status: v.status, p_department_id: v.department_id ? Number(v.department_id) : null });
         toast("Saved", "success"); } catch (e) { toast(S.errMsg(e), "error"); }
     }));
