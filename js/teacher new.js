@@ -1,0 +1,1093 @@
+/* SAMS - Teacher / Admin dashboard */
+(function () {
+  const S = window.SAMS;
+  const { sb, $, $$, esc, toast, modal, rpc, options, pct, pctText, fmtDate, fmtDateTime } = S;
+  const app = $("#app");
+
+  const state = {
+    me: null, departments: [], batches: [], types: S.SESSION_TYPES,
+    settings: {}, tab: "attend", live: null, clockOffset: 0
+  };
+
+  // ================================================================ boot
+  async function boot() {
+    S.registerSW();
+    if (!S.configured) return renderNotConfigured();
+    const { data } = await sb.auth.getSession();
+    if (!data.session) return renderLogin();
+    await afterLogin();
+  }
+
+  function renderNotConfigured() {
+    app.innerHTML = `<div class="auth-card"><img src="icons/sams-192.png" class="logo" alt="">
+      <h1>SAMS setup needed</h1>
+      <p>Open <b>js/config.js</b> and paste your Supabase project URL and anon key.
+      Follow <b>README.md</b> (step 2) for the 10-minute free setup.</p></div>`;
+  }
+
+  async function afterLogin() {
+    const { data: u } = await sb.auth.getUser();
+    if (!u.user) return renderLogin();
+    const { data: me } = await sb.from("staff").select("*").eq("user_id", u.user.id).maybeSingle();
+    if (!me) return renderCompleteProfile(u.user);
+    state.me = me;
+    if (me.status !== "active") return renderPending(me);
+    await loadMasters();
+    renderShell();
+  }
+
+  async function loadMasters() {
+    const [d, b, s] = await Promise.all([
+      sb.from("departments").select("*").order("name"),
+      sb.from("batches").select("*").order("name", { ascending: false }),
+      sb.from("app_settings").select("*")
+    ]);
+    state.departments = d.data || [];
+    state.batches = b.data || [];
+    state.settings = Object.fromEntries((s.data || []).map((r) => [r.key, r.value]));
+    if (Array.isArray(state.settings.session_types)) state.types = state.settings.session_types;
+  }
+
+  // ================================================================ auth screens
+  function renderLogin(msg) {
+    app.innerHTML = `<div class="auth-card">
+      <img src="icons/sams-192.png" class="logo" alt="SAMS">
+      <h1>Smart Attendance<br>Management System</h1>
+      <p class="muted">Faculty login</p>
+      ${msg ? `<div class="note">${esc(msg)}</div>` : ""}
+      <form id="f">
+        <label>Email<input name="email" type="email" required autocomplete="username"></label>
+        <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+        <button class="btn primary block">Log in</button>
+      </form>
+      <p class="small">New faculty? <a href="#" id="toSignup">Create a faculty account</a></p>
+      <p class="small muted">Students: open <a href="student.html">student.html</a> on your phone.</p>
+    </div>`;
+    $("#toSignup").onclick = (e) => { e.preventDefault(); renderSignup(); };
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const { error } = await sb.auth.signInWithPassword({ email: f.get("email").trim(), password: f.get("password") });
+      if (error) return toast(S.errMsg(error), "error");
+      afterLogin();
+    };
+  }
+
+  async function renderSignup() {
+    let depts = [];
+    try { depts = await rpc("public_departments"); } catch (e) { /* first run: none */ }
+    app.innerHTML = `<div class="auth-card">
+      <img src="icons/sams-192.png" class="logo" alt="SAMS">
+      <h1>Create faculty account</h1>
+      <p class="small muted">The first account created becomes the Administrator. Later accounts need admin approval.</p>
+      <form id="f">
+        <label>Full name<input name="name" required></label>
+        <label>Email<input name="email" type="email" required></label>
+        <label>Mobile<input name="mobile" inputmode="tel"></label>
+        <label>Department<select name="dept" ${depts.length ? "required" : ""}>${options(depts, "id", "name", "", depts.length ? "Select your department" : "(admin will add departments)")}</select></label>
+        <label>Password (min 8)<input name="password" type="password" minlength="8" required></label>
+        <button class="btn primary block">Create account</button>
+      </form>
+      <p class="small"><a href="#" id="back">Back to login</a></p></div>`;
+    $("#back").onclick = (e) => { e.preventDefault(); renderLogin(); };
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const profile = { name: f.get("name").trim(), mobile: f.get("mobile").trim(), dept: f.get("dept") || null };
+      localStorage.setItem("sams_pending_profile", JSON.stringify(profile));
+      const { data, error } = await sb.auth.signUp({ email: f.get("email").trim(), password: f.get("password") });
+      if (error) return toast(S.errMsg(error), "error");
+      if (!data.session) return renderLogin("Account created. If an email confirmation link was sent, confirm it, then log in.");
+      afterLogin();
+    };
+  }
+
+  function renderCompleteProfile(user) {
+    const saved = JSON.parse(localStorage.getItem("sams_pending_profile") || "null");
+    const finish = async (p) => {
+      const r = await rpc("register_staff", { p_name: p.name, p_mobile: p.mobile || null, p_department_id: p.dept ? Number(p.dept) : null });
+      localStorage.removeItem("sams_pending_profile");
+      if (r.role === "admin") toast("You are the Administrator of this SAMS installation.", "success", 6000);
+      afterLogin();
+    };
+    if (saved && saved.name) return finish(saved).catch((e) => toast(S.errMsg(e), "error"));
+    app.innerHTML = `<div class="auth-card"><h1>Complete your profile</h1>
+      <form id="f"><label>Full name<input name="name" required></label>
+      <label>Mobile<input name="mobile"></label><button class="btn primary block">Save</button></form></div>`;
+    $("#f").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target);
+      finish({ name: f.get("name"), mobile: f.get("mobile") }).catch((er) => toast(S.errMsg(er), "error")); };
+  }
+
+  function renderPending(me) {
+    app.innerHTML = `<div class="auth-card"><img src="icons/sams-192.png" class="logo" alt="">
+      <h1>Awaiting approval</h1>
+      <p>Hello ${esc(me.full_name)}, your faculty account is <b>${esc(me.status)}</b>.
+      Please ask the SAMS administrator to approve it.</p>
+      <button class="btn" id="re">Check again</button> <button class="btn ghost" id="lo">Log out</button></div>`;
+    $("#re").onclick = afterLogin;
+    $("#lo").onclick = logout;
+  }
+
+  async function logout() { stopLive(); await sb.auth.signOut(); renderLogin(); }
+
+  // ================================================================ shell
+  const TABS = [
+    { id: "attend", label: "Take attendance", icon: "▣", roles: ["admin", "faculty"] },
+    { id: "sessions", label: "Sessions & corrections", icon: "☰", roles: ["admin", "faculty", "viewer"] },
+    { id: "reports", label: "Reports", icon: "▤", roles: ["admin", "faculty", "viewer"] },
+    { id: "students", label: "Students & devices", icon: "☺", roles: ["admin"] },
+    { id: "audit", label: "Audit trail", icon: "⚑", roles: ["admin", "faculty", "viewer"] },
+    { id: "admin", label: "Administration", icon: "⚙", roles: ["admin"] }
+  ];
+  const ROLE_LABEL = { admin: "Administrator", faculty: "Faculty", viewer: "Dean office viewer" };
+
+  // ----- role helpers -----
+  const role = () => state.me.role;
+  const isAdminRole = () => role() === "admin";
+  const isViewer = () => role() === "viewer";
+  // departments this user may SEE
+  function viewDepts() {
+    if (role() === "admin") return state.departments;
+    if (role() === "viewer" && !state.me.department_id) return state.departments;
+    return state.departments.filter((d) => d.id === state.me.department_id);
+  }
+  // departments this user may TAKE / CORRECT attendance for
+  function takeDepts() {
+    if (role() === "admin") return state.departments;
+    if (role() === "faculty") return state.departments.filter((d) => d.id === state.me.department_id);
+    return [];
+  }
+  const canTake = (deptId) => takeDepts().some((d) => d.id === Number(deptId));
+  const canCombined = () => role() === "admin" || (role() === "viewer" && !state.me.department_id);
+
+  function renderShell() {
+    const myTabs = TABS.filter((t) => t.roles.includes(role()));
+    if (!myTabs.some((t) => t.id === state.tab)) state.tab = myTabs.some((t) => t.id === "reports") && isViewer() ? "reports" : myTabs[0].id;
+    app.innerHTML = `<div class="layout">
+      <aside class="side">
+        <div class="brand"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(state.settings.institution_name || "")}</span></div></div>
+        <nav>${myTabs.map((t) =>
+          `<a href="#" data-tab="${t.id}" class="${state.tab === t.id ? "active" : ""}"><span>${t.icon}</span>${t.label}</a>`).join("")}
+          ${isViewer() ? "" : `<a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student link</a>`}</nav>
+        <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(ROLE_LABEL[role()] || role())}
+          ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : isViewer() ? " · All departments" : ""}</span>
+          <button class="btn ghost small" id="logout">Log out</button></div>
+      </aside>
+      <main id="main"></main></div>`;
+    $$("[data-tab]").forEach((a) => (a.onclick = (e) => {
+      e.preventDefault();
+      if (state.live && a.dataset.tab !== "attend") { stopLive(); toast("Attendance left open – resume it from 'Take attendance'.", "warn", 5000); }
+      state.tab = a.dataset.tab; renderShell();
+    }));
+    $("#logout").onclick = logout;
+    const sl = $("#shareLink"); if (sl) sl.onclick = (e) => { e.preventDefault(); shareStudentLink(); };
+    const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, audit: viewAudit, admin: viewAdmin };
+    (views[state.tab] || viewAttend)();
+  }
+
+  const deptName = (id) => (state.departments.find((d) => d.id === Number(id)) || {}).name || "";
+  const batchName = (id) => (state.batches.find((b) => b.id === Number(id)) || {}).name || "";
+  const typeLabel = (c) => S.typeLabel(c, state.types);
+  const activeBatches = () => state.batches.filter((b) => b.active);
+
+  // mode "take" = departments where the user may take attendance; "view" = departments the user may see
+  function deptSelect(name = "dept", selected, mode = "view", withCombined = false) {
+    const list = mode === "take" ? takeDepts() : viewDepts();
+    const def = selected ?? state.me.department_id ?? (withCombined || !list.length ? null : list[0].id);
+    const combined = withCombined && canCombined() && list.length > 1 ? `<option value="ALL">All departments (combined)</option>` : "";
+    return `<select name="${name}" required>${list.length > 1 ? `<option value="">Select department</option>` : ""}${combined}${options(list, "id", "name", def)}</select>`;
+  }
+  const batchSelect = (name = "batch", selected) =>
+    `<select name="${name}" required>${options(activeBatches(), "id", "name", selected ?? (activeBatches()[0] || {}).id, "Select batch")}</select>`;
+  const typeSelect = (name = "type", selected) =>
+    `<select name="${name}" required>${options(state.types, "code", "label", selected || "theory")}</select>`;
+
+  function needMasters(main) {
+    if (role() === "faculty" && !state.me.department_id) {
+      main.innerHTML = `<div class="card"><h2>No department assigned</h2><p>Your faculty account does not have a department yet.
+        Please ask the SAMS administrator to assign your department in <b>Administration → Faculty accounts</b>.</p></div>`;
+      return true;
+    }
+    if (state.departments.length && !viewDepts().length) {
+      main.innerHTML = `<div class="card"><h2>No department access</h2><p>Please ask the SAMS administrator to check your account.</p></div>`;
+      return true;
+    }
+    if (!state.departments.length || !state.batches.length) {
+      main.innerHTML = `<div class="card"><h2>Welcome to SAMS</h2><p>Before taking attendance, the administrator must add at least one
+        <b>department</b> and one <b>MBBS batch</b>, then import the student list.</p>
+        ${state.me.role === "admin" ? `<button class="btn primary" id="goAdmin">Open Administration</button>` : ""}</div>`;
+      const g = $("#goAdmin"); if (g) g.onclick = () => { state.tab = "admin"; renderShell(); };
+      return true;
+    }
+    return false;
+  }
+
+
+  // ================================================================ SHARE STUDENT LINK
+  function studentLink() {
+    const u = new URL(location.href);
+    u.hash = ""; u.search = "";
+    u.pathname = u.pathname.replace(/[^/]*$/, "") + "student.html";
+    return u.href;
+  }
+
+  function shareStudentLink() {
+    const link = studentLink();
+    const inst = state.settings.institution_name || "";
+    const msg = `*SAMS – Attendance App${inst ? " (" + inst + ")" : ""}*
+1. Open this link on *your own phone*: ${link}
+2. Android (Chrome): tap ⋮ → *Add to Home screen / Install app*.
+   iPhone (Safari): tap Share → *Add to Home Screen*, then open SAMS from the new icon.
+3. Open SAMS → *New registration* → select batch, enter roll number, the mobile number/email given to the college, and create a password.
+4. This phone becomes your registered device – attendance can be marked only from it.
+5. In class: tap *Scan QR* and scan the code shown on the screen.
+⚠️ Do not register on a friend's phone. Changing your phone later needs teacher approval.`;
+    const qr = window.qrcode(0, "M"); qr.addData(link); qr.make();
+    const svg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+    const copy = async (text, what) => {
+      try { await navigator.clipboard.writeText(text); toast(what + " copied", "success"); }
+      catch (e) { prompt("Copy this:", text); }
+    };
+    const m = modal({
+      title: "Share the student app", wide: true,
+      body: `<div class="share-grid">
+          <div class="share-qr" id="shareQr">${svg}<p class="qr-hint">Scan to open <b>SAMS Student</b></p></div>
+          <div>
+            <label>Student link<input id="slink" value="${esc(link)}" readonly></label>
+            <div class="btn-row"><button class="btn primary" id="cpLink">Copy link</button>
+              <button class="btn" id="cpMsg">Copy WhatsApp message</button>
+              <a class="btn" id="waBtn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Open in WhatsApp</a></div>
+            <div class="btn-row"><button class="btn" id="fsQr">⛶ Show QR full screen</button><button class="btn" id="dlQr">⬇ Download QR image</button></div>
+            <p class="small muted">Import the student list first (Students &amp; devices). Students can register only if their roll number and mobile/email are on that list.</p>
+          </div></div>`
+    });
+    $("#cpLink", m.el).onclick = () => copy(link, "Link");
+    $("#cpMsg", m.el).onclick = () => copy(msg, "Message");
+    $("#fsQr", m.el).onclick = () => { const p = $("#shareQr", m.el); (p.requestFullscreen || p.webkitRequestFullscreen).call(p); };
+    $("#dlQr", m.el).onclick = () => {
+      const size = 1000, img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas"); c.width = size; c.height = size + 120;
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, size, size);
+        g.fillStyle = "#1e3a5f"; g.font = "bold 44px Segoe UI, Arial"; g.textAlign = "center";
+        g.fillText("SAMS Student – scan to open", size / 2, size + 60);
+        c.toBlob((b) => S.download("SAMS_student_link_QR.png", b));
+      };
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent($("#shareQr svg", m.el).outerHTML);
+    };
+  }
+
+  // ================================================================ TAKE ATTENDANCE
+  async function viewAttend() {
+    const main = $("#main");
+    if (state.live) return renderLive();
+    if (needMasters(main)) return;
+    const { data: open } = await sb.from("class_sessions").select("*").eq("status", "open")
+      .eq("faculty_id", state.me.user_id).order("created_at", { ascending: false });
+    main.innerHTML = `<h1>Take attendance</h1>
+      <div class="grid2">
+      <form class="card" id="start">
+        <h2>Start a new class</h2>
+        <label>Department${deptSelect("dept_start", null, "take")}</label>
+        <label>MBBS batch${batchSelect()}</label>
+        <label>Session type${typeSelect()}</label>
+        <label>Topic (optional)<input name="topic" placeholder="e.g. Cardiac cycle"></label>
+        <label>Date<input type="date" name="date" value="${S.todayISO()}" required></label>
+        <button class="btn primary block big">Start & show QR code</button>
+      </form>
+      <div class="card"><h2>Open sessions</h2>
+        ${(open || []).length ? `<table class="tbl"><tr><th>Date</th><th>Class</th><th></th></tr>${open.map((s) => `<tr>
+          <td>${fmtDate(s.session_date)}</td><td>${esc(deptName(s.department_id))} · ${esc(batchName(s.batch_id))}<br>
+          <span class="muted">${esc(typeLabel(s.session_type))}${s.topic ? " – " + esc(s.topic) : ""}</span></td>
+          <td><button class="btn small" data-resume="${s.id}">Resume</button></td></tr>`).join("")}</table>`
+          : `<p class="muted">No open sessions.</p>`}
+        <h3>How it works</h3>
+        <ol class="small"><li>Click <b>Start</b>; project the QR code on the screen.</li>
+        <li>Students tap <b>Scan QR</b> in the SAMS student app on their registered phone.</li>
+        <li>The code changes every ${esc(state.settings.qr_interval_sec || 10)} seconds, so a photo forwarded on WhatsApp stops working almost immediately.</li>
+        <li>Do 1–2 <b>random checks</b>, use <b>Alternative entry</b> for students without a phone, then <b>Close</b>. Unmarked students become absent.</li></ol>
+      </div></div>`;
+    $$("[data-resume]").forEach((b) => (b.onclick = () => startLive(open.find((s) => s.id === b.dataset.resume))));
+    $("#start").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try {
+        const s = await rpc("start_session", {
+          p_department_id: Number(f.get("dept_start")), p_batch_id: Number(f.get("batch")),
+          p_type: f.get("type"), p_topic: f.get("topic"), p_date: f.get("date")
+        });
+        startLive(s);
+      } catch (er) { toast(S.errMsg(er), "error"); }
+    };
+  }
+
+  async function syncClock() {
+    try {
+      const t0 = Date.now();
+      const st = await rpc("server_time");
+      const t1 = Date.now();
+      state.clockOffset = new Date(st).getTime() - (t0 + t1) / 2;
+    } catch (e) { state.clockOffset = 0; }
+  }
+
+  async function hmacHex(secret, msg) {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(msg)));
+    return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function startLive(session) {
+    await syncClock();
+    state.live = { s: session, win: null, roster: [], timer: null, poll: null };
+    state.tab = "attend";
+    renderShell();
+  }
+
+  function stopLive() {
+    if (!state.live) return;
+    clearInterval(state.live.timer); clearInterval(state.live.poll);
+    state.live = null;
+  }
+
+  function renderLive() {
+    const L = state.live, s = L.s;
+    const main = $("#main");
+    main.innerHTML = `<div class="live">
+      <div class="live-head">
+        <div><h1>${esc(deptName(s.department_id))} · ${esc(typeLabel(s.session_type))}</h1>
+          <div class="muted">${esc(batchName(s.batch_id))} · ${fmtDate(s.session_date)}${s.topic ? " · " + esc(s.topic) : ""}</div></div>
+        <div class="count"><b id="cPresent">0</b><span>present of <b id="cTotal">–</b></span></div>
+      </div>
+      <div class="live-body">
+        <div class="qr-panel" id="qrPanel">
+          <div id="qr" class="qr"></div>
+          <div class="bar"><div id="bar"></div></div>
+          <p class="qr-hint">Open <b>SAMS Student</b> → <b>Scan QR</b>. Code refreshes every ${s.qr_interval_sec} s.</p>
+          <button class="btn ghost small" id="fs">⛶ Full screen</button>
+        </div>
+        <div class="live-side">
+          <div class="btn-col">
+            <button class="btn" id="rnd">🎲 Random physical check</button>
+            <button class="btn" id="alt">✎ Alternative entry</button>
+            <button class="btn danger" id="close">■ Close attendance</button>
+            <button class="btn ghost small" id="min">Leave open & go back</button>
+          </div>
+          <h3>Recently marked</h3><ol id="recent" class="recent"></ol>
+        </div>
+      </div></div>`;
+    $("#fs").onclick = () => { const p = $("#qrPanel"); (p.requestFullscreen || p.webkitRequestFullscreen).call(p); };
+    $("#min").onclick = () => { stopLive(); renderShell(); };
+    $("#close").onclick = closeLive;
+    $("#rnd").onclick = randomCheck;
+    $("#alt").onclick = () => alternativeEntry(L.s, L.roster, refreshRoster);
+
+    clearInterval(L.timer); clearInterval(L.poll);
+    L.win = null;
+    L.timer = setInterval(tickQR, 250); tickQR();
+    L.poll = setInterval(refreshRoster, 3000); refreshRoster();
+  }
+
+  async function tickQR() {
+    const L = state.live; if (!L) return;
+    const now = Date.now() + state.clockOffset;
+    const int = L.s.qr_interval_sec * 1000;
+    const w = Math.floor(now / int);
+    const bar = $("#bar"); if (bar) bar.style.width = (100 - ((now % int) / int) * 100) + "%";
+    if (w === L.win) return;
+    L.win = w;
+    const sig = (await hmacHex(L.s.secret, `${L.s.id}:${w}`)).slice(0, 16);
+    const text = `SAMS1.${L.s.id}.${w}.${sig}`;
+    const qr = window.qrcode(0, "M"); qr.addData(text); qr.make();
+    const box = $("#qr"); if (box) box.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+  }
+
+  async function refreshRoster() {
+    const L = state.live; if (!L) return;
+    try {
+      const r = await rpc("session_roster", { p_session: L.s.id });
+      if (!state.live) return;
+      L.roster = r.students;
+      const present = L.roster.filter((x) => x.status === "present");
+      $("#cPresent").textContent = present.length;
+      $("#cTotal").textContent = L.roster.length;
+      const recent = present.slice().sort((a, b) => (b.marked_at || "").localeCompare(a.marked_at || "")).slice(0, 14);
+      $("#recent").innerHTML = recent.map((x) => `<li><b>${esc(x.roll_no)}</b> ${esc(x.full_name)}
+        ${x.method !== "qr" ? `<span class="tag">${esc(x.method)}</span>` : ""}<span class="muted"> ${fmtDateTime(x.marked_at).split(", ").pop()}</span></li>`).join("");
+    } catch (e) { /* temporary network issue: keep showing QR */ }
+  }
+
+  function randomCheck() {
+    const L = state.live;
+    const pool = L.roster.filter((x) => x.status === "present" && x.method === "qr");
+    if (!pool.length) return toast("No QR-marked students yet.", "warn");
+    const n = Math.min(pool.length, Number(localStorage.getItem("sams_rnd_n") || 5));
+    const pick = pool.slice().sort(() => Math.random() - 0.5).slice(0, n);
+    const m = modal({
+      title: `Random physical check (${n} students)`,
+      body: `<p class="small">Call each name aloud. If the student does not stand up, mark <b>Not in class</b> –
+        the attendance is changed to absent and logged in the audit trail.</p>
+        <table class="tbl">${pick.map((x) => `<tr data-id="${x.id}"><td class="big-roll">${esc(x.roll_no)}</td><td class="big-name">${esc(x.full_name)}</td>
+        <td class="nowrap"><button class="btn small ok" data-ok>✓ Present</button> <button class="btn small danger" data-no>✗ Not in class</button></td></tr>`).join("")}</table>
+        <label class="small">Students per check <input type="number" id="rn" min="1" max="20" value="${n}" style="width:70px"></label>`,
+      wide: true,
+      actions: [{ label: "Done", kind: "primary", onClick: (c) => { localStorage.setItem("sams_rnd_n", $("#rn").value || 5); c(); } }]
+    });
+    $$("tr[data-id]", m.el).forEach((tr) => {
+      $("[data-ok]", tr).onclick = () => { tr.classList.add("row-ok"); tr.lastElementChild.innerHTML = "Verified ✓"; };
+      $("[data-no]", tr).onclick = async () => {
+        try {
+          await rpc("correct_attendance", { p_session: L.s.id, p_student: Number(tr.dataset.id), p_status: "absent",
+            p_method: "manual", p_reason: "Failed random physical verification (proxy suspected)" });
+          tr.classList.add("row-bad"); tr.lastElementChild.innerHTML = "Marked ABSENT";
+          refreshRoster();
+        } catch (e) { toast(S.errMsg(e), "error"); }
+      };
+    });
+  }
+
+  const ALT_REASONS = ["No smartphone", "Phone not working / battery dead", "App or internet problem", "Camera not working",
+    "New phone awaiting approval", "Other"];
+
+  function alternativeEntry(session, roster, after) {
+    const pending = roster.filter((x) => x.status !== "present");
+    const m = modal({
+      title: "Alternative attendance entry",
+      body: `<p class="small">For students who are physically present but cannot scan. Every entry is saved with a reason in the audit trail.</p>
+        <label>Search roll no / name<input id="q" placeholder="Type to filter"></label>
+        <div class="pick-list" id="pl"></div>
+        <label>Reason<select id="rs">${ALT_REASONS.map((r) => `<option>${r}</option>`).join("")}</select></label>
+        <input id="rso" placeholder="Details (required for 'Other')" class="hide">`,
+      actions: [{ label: "Close", kind: "ghost", onClick: (c) => c() }]
+    });
+    const draw = () => {
+      const q = $("#q", m.el).value.trim().toLowerCase();
+      const list = pending.filter((x) => !q || x.roll_no.toLowerCase().includes(q) || x.full_name.toLowerCase().includes(q)).slice(0, 40);
+      $("#pl", m.el).innerHTML = list.map((x) => `<div class="pick"><span><b>${esc(x.roll_no)}</b> ${esc(x.full_name)}</span>
+        <button class="btn small ok" data-id="${x.id}">Mark present</button></div>`).join("") || `<p class="muted">No unmarked students match.</p>`;
+      $$("[data-id]", m.el).forEach((b) => (b.onclick = async () => {
+        let reason = $("#rs", m.el).value;
+        const other = $("#rso", m.el).value.trim();
+        if (reason === "Other" && !other) return toast("Please type the reason.", "warn");
+        if (other) reason += " – " + other;
+        try {
+          await rpc("correct_attendance", { p_session: session.id, p_student: Number(b.dataset.id), p_status: "present", p_method: "alternative", p_reason: reason });
+          const i = pending.findIndex((x) => x.id === Number(b.dataset.id)); if (i >= 0) pending.splice(i, 1);
+          toast("Marked present", "success"); draw(); after && after();
+        } catch (e) { toast(S.errMsg(e), "error"); }
+      }));
+    };
+    $("#q", m.el).oninput = draw;
+    $("#rs", m.el).onchange = (e) => $("#rso", m.el).classList.toggle("hide", e.target.value !== "Other");
+    draw();
+  }
+
+  function closeLive() {
+    const L = state.live;
+    modal({
+      title: "Close attendance?",
+      body: `<p>All students who have not marked will be recorded as <b>absent</b>. You can still correct records later (with a reason).</p>
+        <label class="check"><input type="checkbox" id="dl" checked> Download this class's attendance as Excel</label>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() },
+        { label: "Close attendance", kind: "danger", onClick: async (c, el) => {
+          const wantDl = $("#dl", el).checked;
+          const r = await rpc("close_session", { p_session: L.s.id });
+          if (wantDl) await exportSession(L.s);
+          c(); stopLive();
+          toast(`Closed: ${r.present} present, ${r.absent} absent${r.alerts ? ` · ${r.alerts} shortage alerts sent` : ""}`, "success", 7000);
+          renderShell();
+        } }]
+    });
+  }
+
+  // ================================================================ exports
+  function sessionTitle(s) {
+    return `${deptName(s.department_id)} - ${batchName(s.batch_id)} - ${typeLabel(s.session_type)} - ${s.session_date}`;
+  }
+  async function exportSession(s) {
+    const r = await rpc("session_roster", { p_session: s.id });
+    const rows = r.students.map((x) => ({
+      "Roll No": x.roll_no, "Name": x.full_name, "Status": x.status ? x.status.toUpperCase() : "ABSENT",
+      "Method": x.method === "auto_absent" ? "" : (x.method || ""), "Time": x.marked_at && x.status === "present" ? fmtDateTime(x.marked_at) : "", "Note": x.note || ""
+    }));
+    const head = [[state.settings.institution_name || ""], [sessionTitle(s) + (s.topic ? " - " + s.topic : "")],
+      [`Present: ${rows.filter((x) => x.Status === "PRESENT").length} / ${rows.length}`], []];
+    const ws = XLSX.utils.aoa_to_sheet(head);
+    XLSX.utils.sheet_add_json(ws, rows, { origin: "A5" });
+    ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 40 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Attendance");
+    XLSX.writeFile(wb, S.safeName("SAMS " + sessionTitle(s)) + ".xlsx");
+  }
+
+  // Build summary table data from attendance_summary JSON
+  function buildSummary(sum) {
+    const types = (sum.types || state.types).filter((t) => (sum.totals || {})[t.code] > 0);
+    const d = sum.department;
+    const rows = sum.students.map((st) => {
+      const r = { id: st.id, roll_no: st.roll_no, full_name: st.full_name, mobile: st.mobile, cells: {}, cat: {} };
+      let tp = 0, tt = 0, pp = 0, pt = 0;
+      types.forEach((t) => {
+        const P = st.present[t.code] || 0, T = sum.totals[t.code] || 0;
+        r.cells[t.code] = { P, T, pct: pct(P, T) };
+        if (t.category === "practical") { pp += P; pt += T; } else { tp += P; tt += T; }
+      });
+      r.cat.theory = { P: tp, T: tt, pct: pct(tp, tt) };
+      r.cat.practical = { P: pp, T: pt, pct: pct(pp, pt) };
+      r.shortTheory = tt > 0 && r.cat.theory.pct < d.theory_threshold;
+      r.shortPractical = pt > 0 && r.cat.practical.pct < d.practical_threshold;
+      r.short = r.shortTheory || r.shortPractical;
+      return r;
+    });
+    return { types, rows, dept: d, batch: sum.batch };
+  }
+
+  // Excel sheet names: max 31 chars, no []:*?/\
+  const sheetName = (t) => t.replace(/[\[\]:*?/\\]/g, " ").slice(0, 31);
+
+  function exportSummaryExcel(B, reg, periodText) {
+    const wb = XLSX.utils.book_new();
+    addSummarySheets(wb, B, reg, periodText, "");
+    XLSX.writeFile(wb, S.safeName(`SAMS ${B.dept.name} ${B.batch} ${periodText}`) + ".xlsx");
+  }
+
+  function addSummarySheets(wb, B, reg, periodText, prefix) {
+    const header = ["Roll No", "Name"];
+    B.types.forEach((t) => header.push(`${t.label} (P/T)`, `${t.label} %`));
+    header.push(`Theory group % (req ${B.dept.theory_threshold}%)`, `Practical group % (req ${B.dept.practical_threshold}%)`, "Status");
+    const aoa = [[state.settings.institution_name || ""], [`Attendance summary - ${B.dept.name} - ${B.batch}`], [`Period: ${periodText}`], [], header];
+    B.rows.forEach((r) => {
+      const line = [r.roll_no, r.full_name];
+      B.types.forEach((t) => line.push(`${r.cells[t.code].P}/${r.cells[t.code].T}`, r.cells[t.code].pct));
+      line.push(r.cat.theory.pct ?? "-", r.cat.practical.pct ?? "-",
+        r.short ? "SHORTAGE" + (r.shortTheory ? " (Theory)" : "") + (r.shortPractical ? " (Practical)" : "") : "Eligible");
+      aoa.push(line);
+    });
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, ...B.types.flatMap(() => [{ wch: 13 }, { wch: 10 }]), { wch: 16 }, { wch: 18 }, { wch: 24 }];
+    XLSX.utils.book_append_sheet(wb, ws, sheetName(prefix ? `${prefix} Summary` : "Summary"));
+
+    if (reg && reg.sessions.length) {
+      const h1 = ["Roll No", "Name", ...reg.sessions.map((s) => `${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${typeLabel(s.type)}${s.time ? " " + s.time : ""}`)];
+      const raoa = [[`Day-wise register - ${B.dept.name} - ${B.batch} - ${periodText}`], ["P = present, A = absent, * = manual/alternative entry"], [], h1];
+      reg.students.forEach((st) => raoa.push([st.roll_no, st.full_name, ...reg.sessions.map((s) => st.marks[s.id] || (s.status === "open" ? "open" : "-"))]));
+      const rs = XLSX.utils.aoa_to_sheet(raoa);
+      rs["!cols"] = [{ wch: 12 }, { wch: 28 }, ...reg.sessions.map(() => ({ wch: 9 }))];
+      XLSX.utils.book_append_sheet(wb, rs, sheetName(prefix ? `${prefix} Register` : "Register"));
+      const list = [["Date", "Time", "Type", "Topic", "Faculty", "Status"], ...reg.sessions.map((s) => [s.date, s.time, typeLabel(s.type), s.topic || "", s.faculty || "", s.status])];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(list), sheetName(prefix ? `${prefix} Sessions` : "Sessions"));
+    }
+  }
+
+  // ---------- combined "All departments" report ----------
+  function buildCombined(list) {
+    const depts = list.map(buildSummary);
+    const map = new Map();
+    depts.forEach((B) => B.rows.forEach((r) => {
+      if (!map.has(r.id)) map.set(r.id, { id: r.id, roll_no: r.roll_no, full_name: r.full_name, d: {}, shortages: [] });
+      const o = map.get(r.id);
+      o.d[B.dept.id] = r;
+      if (r.shortTheory) o.shortages.push(`${B.dept.name} (Theory)`);
+      if (r.shortPractical) o.shortages.push(`${B.dept.name} (Practical)`);
+    }));
+    const rows = [...map.values()].sort((a, b) => a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true }));
+    return { depts, rows };
+  }
+
+  function renderCombined(C, P) {
+    const cls = (v, thr) => (v === null || v === undefined ? "" : v < thr ? "bad" : v < thr + 5 ? "warn" : "good");
+    const short = C.rows.filter((r) => r.shortages.length);
+    $("#rep").innerHTML = !C.depts.length ? `<div class="card"><p class="muted">No closed classes in this period for this batch.</p></div>` : `
+      <div class="stats">
+        <div class="stat"><b>${C.rows.length}</b><span>students</span></div>
+        <div class="stat"><b>${C.depts.length}</b><span>departments with classes</span></div>
+        <div class="stat ${short.length ? "bad" : "good"}"><b>${short.length}</b><span>with shortage in any subject</span></div>
+        <div class="stat"><b>${esc(P.batchName)}</b><span>${esc(P.periodText)}</span></div>
+      </div>
+      <div class="card">
+        <div class="toolbar"><b>All departments · ${esc(P.batchName)} · ${esc(P.periodText)}</b><span class="grow"></span>
+          <label class="check"><input type="checkbox" id="onlyShort"> Shortage only</label>
+          <input id="q" placeholder="Search" style="width:140px">
+          <button class="btn small" id="cxls">⬇ Excel (all departments)</button><button class="btn small" id="cpdf">⬇ PDF overview</button></div>
+        <div class="scroll"><table class="tbl rep" id="rt">
+          <tr><th rowspan="2">Roll</th><th rowspan="2">Name</th>${C.depts.map((B) => `<th colspan="2" class="center">${esc(B.dept.name)}</th>`).join("")}<th rowspan="2">Status</th></tr>
+          <tr>${C.depts.map((B) => `<th>Theory %<br><span class="muted">req ${B.dept.theory_threshold}</span></th><th>Practical %<br><span class="muted">req ${B.dept.practical_threshold}</span></th>`).join("")}</tr>
+          ${C.rows.map((r) => `<tr data-short="${r.shortages.length ? 1 : 0}" data-q="${esc((r.roll_no + " " + r.full_name).toLowerCase())}">
+            <td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td>
+            ${C.depts.map((B) => { const x = r.d[B.dept.id]; return x
+              ? `<td class="pct ${cls(x.cat.theory.pct, B.dept.theory_threshold)}">${pctText(x.cat.theory.pct)}</td><td class="pct ${cls(x.cat.practical.pct, B.dept.practical_threshold)}">${pctText(x.cat.practical.pct)}</td>`
+              : "<td>–</td><td>–</td>"; }).join("")}
+            <td>${r.shortages.length ? `<span class="tag absent">Shortage</span> <span class="small">${esc(r.shortages.join(", "))}</span>` : `<span class="tag present">Eligible</span>`}</td></tr>`).join("")}
+        </table></div>
+        <p class="small muted">Each department uses its own thresholds. For per-class details, choose a single department.</p>
+      </div>`;
+    if (!C.depts.length) return;
+    const filter = () => {
+      const only = $("#onlyShort").checked, q = $("#q").value.toLowerCase();
+      $$("#rt tr[data-q]").forEach((tr) => (tr.style.display = (!only || tr.dataset.short === "1") && tr.dataset.q.includes(q) ? "" : "none"));
+    };
+    $("#onlyShort").onchange = filter; $("#q").oninput = filter;
+    $("#cxls").onclick = () => exportCombinedExcel(C, P).catch((e) => toast(S.errMsg(e), "error"));
+    $("#cpdf").onclick = () => exportCombinedPDF(C, P);
+  }
+
+  async function exportCombinedExcel(C, P) {
+    const wb = XLSX.utils.book_new();
+    const h1 = ["Roll No", "Name"], h0 = ["", ""];
+    C.depts.forEach((B) => { h0.push(B.dept.name, ""); h1.push(`Theory % (req ${B.dept.theory_threshold})`, `Practical % (req ${B.dept.practical_threshold})`); });
+    h0.push(""); h1.push("Status");
+    const aoa = [[state.settings.institution_name || ""], [`Attendance overview - all departments - ${P.batchName}`], [`Period: ${P.periodText}`], [], h0, h1];
+    C.rows.forEach((r) => {
+      const line = [r.roll_no, r.full_name];
+      C.depts.forEach((B) => { const x = r.d[B.dept.id]; line.push(x ? x.cat.theory.pct ?? "-" : "-", x ? x.cat.practical.pct ?? "-" : "-"); });
+      line.push(r.shortages.length ? "SHORTAGE: " + r.shortages.join(", ") : "Eligible");
+      aoa.push(line);
+    });
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, ...C.depts.flatMap(() => [{ wch: 16 }, { wch: 18 }]), { wch: 50 }];
+    ws["!merges"] = C.depts.map((B, i) => ({ s: { r: 4, c: 2 + 2 * i }, e: { r: 4, c: 3 + 2 * i } }));
+    XLSX.utils.book_append_sheet(wb, ws, "Overview");
+    for (const B of C.depts) {
+      const reg = await rpc("attendance_register", { p_department_id: B.dept.id, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+      addSummarySheets(wb, B, reg, P.periodText, B.dept.code || B.dept.name.slice(0, 12));
+    }
+    XLSX.writeFile(wb, S.safeName(`SAMS All departments ${P.batchName} ${P.periodText}`) + ".xlsx");
+  }
+
+  function exportCombinedPDF(C, P) {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(14); doc.text(state.settings.institution_name || "Smart Attendance Management System", 14, 14);
+    doc.setFontSize(11); doc.text(`Attendance overview - all departments - ${P.batchName}`, 14, 21);
+    doc.setFontSize(9); doc.text(`Period: ${P.periodText}   |   Generated: ${new Date().toLocaleString("en-IN")}`, 14, 27);
+    const head = [["Roll No", "Name", ...C.depts.flatMap((B) => [`${B.dept.name} T% (${B.dept.theory_threshold})`, `${B.dept.name} P% (${B.dept.practical_threshold})`]), "Status"]];
+    const body = C.rows.map((r) => [r.roll_no, r.full_name, ...C.depts.flatMap((B) => { const x = r.d[B.dept.id];
+      return [x ? pctText(x.cat.theory.pct) : "–", x ? pctText(x.cat.practical.pct) : "–"]; }),
+      r.shortages.length ? "SHORTAGE: " + r.shortages.join(", ") : "Eligible"]);
+    doc.autoTable({ head, body, startY: 31, styles: { fontSize: 7.5, cellPadding: 1.3 }, headStyles: { fillColor: [30, 58, 95] },
+      didParseCell: (d) => { if (d.section === "body" && C.rows[d.row.index] && C.rows[d.row.index].shortages.length) d.cell.styles.textColor = [176, 32, 32]; } });
+    const y = doc.lastAutoTable.finalY + 14;
+    doc.setFontSize(9); doc.text("Signature of Sub-Dean / Dean: ____________________", 14, Math.min(y, 195));
+    doc.save(S.safeName(`SAMS All departments ${P.batchName} ${P.periodText}`) + ".pdf");
+  }
+
+  function exportSummaryPDF(B, periodText, onlyShort) {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(14); doc.text(state.settings.institution_name || "Smart Attendance Management System", 14, 14);
+    doc.setFontSize(11);
+    doc.text(`Attendance ${onlyShort ? "shortage list" : "summary"} - ${B.dept.name} - ${B.batch}`, 14, 21);
+    doc.setFontSize(9);
+    doc.text(`Period: ${periodText}   |   Required: Theory ${B.dept.theory_threshold}%, Practical ${B.dept.practical_threshold}%   |   Generated: ${new Date().toLocaleString("en-IN")}`, 14, 27);
+    const head = [["Roll No", "Name", ...B.types.map((t) => t.label), "Theory %", "Practical %", "Status"]];
+    const rows = B.rows.filter((r) => !onlyShort || r.short);
+    const body = rows.map((r) => [r.roll_no, r.full_name, ...B.types.map((t) => `${r.cells[t.code].P}/${r.cells[t.code].T}`),
+      pctText(r.cat.theory.pct), pctText(r.cat.practical.pct), r.short ? "SHORTAGE" : "Eligible"]);
+    doc.autoTable({
+      head, body, startY: 31, styles: { fontSize: 8, cellPadding: 1.5 }, headStyles: { fillColor: [30, 58, 95] },
+      didParseCell: (d) => { if (d.section === "body" && rows[d.row.index] && rows[d.row.index].short) d.cell.styles.textColor = [176, 32, 32]; }
+    });
+    const y = doc.lastAutoTable.finalY + 14;
+    doc.setFontSize(9); doc.text("Signature of Faculty / HOD: ____________________", 14, Math.min(y, 195));
+    doc.save(S.safeName(`SAMS ${onlyShort ? "Shortage" : "Summary"} ${B.dept.name} ${B.batch} ${periodText}`) + ".pdf");
+  }
+
+  // ================================================================ SESSIONS & CORRECTIONS
+  async function viewSessions() {
+    const main = $("#main");
+    if (needMasters(main)) return;
+    const [from, to] = S.monthRange(S.thisMonth());
+    main.innerHTML = `<h1>Sessions & corrections</h1>
+      <form class="filters card" id="flt">
+        <label>Department${deptSelect("dept")}</label><label>Batch${batchSelect()}</label>
+        <label>From<input type="date" name="from" value="${from}"></label><label>To<input type="date" name="to" value="${to}"></label>
+        <button class="btn primary">Show</button></form>
+      <div id="list" class="card"><p class="muted">Choose filters and click Show.</p></div>`;
+    $("#flt").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const { data, error } = await sb.from("class_sessions").select("*")
+        .eq("department_id", f.get("dept")).eq("batch_id", f.get("batch"))
+        .gte("session_date", f.get("from")).lte("session_date", f.get("to"))
+        .order("session_date", { ascending: false }).order("start_time", { ascending: false });
+      if (error) return toast(S.errMsg(error), "error");
+      $("#list").innerHTML = data.length ? `<table class="tbl"><tr><th>Date</th><th>Time</th><th>Type</th><th>Topic</th><th>Faculty</th><th>Status</th><th></th></tr>
+        ${data.map((s) => `<tr><td>${fmtDate(s.session_date)}</td><td>${esc((s.start_time || "").slice(0, 5))}</td><td>${esc(typeLabel(s.session_type))}</td>
+        <td>${esc(s.topic || "")}</td><td>${esc(s.faculty_name || "")}</td><td><span class="tag ${s.status}">${s.status}</span></td>
+        <td class="nowrap"><button class="btn small" data-open="${s.id}">${canTake(s.department_id) ? "Roster / correct" : "View roster"}</button>
+        <button class="btn small ghost" data-xls="${s.id}">Excel</button></td></tr>`).join("")}</table>`
+        : `<p class="muted">No sessions in this period.</p>`;
+      $$("[data-open]").forEach((b) => (b.onclick = () => openRoster(data.find((s) => s.id === b.dataset.open))));
+      $$("[data-xls]").forEach((b) => (b.onclick = () => exportSession(data.find((s) => s.id === b.dataset.xls)).catch((er) => toast(S.errMsg(er), "error"))));
+    };
+    $("#flt").requestSubmit();
+  }
+
+  async function openRoster(s) {
+    const editable = canTake(s.department_id);
+    const draw = async (m) => {
+      const r = await rpc("session_roster", { p_session: s.id });
+      const P = r.students.filter((x) => x.status === "present").length;
+      $(".modal-body", m.el).innerHTML = `<p><b>${P}</b> present of ${r.students.length} · status <span class="tag ${s.status}">${s.status}</span></p>
+        <input id="rq" placeholder="Filter roll no / name" class="mb">
+        <table class="tbl" id="rt"><tr><th>Roll</th><th>Name</th><th>Status</th><th>Method</th><th>Note</th><th></th></tr>
+        ${r.students.map((x) => `<tr data-q="${esc((x.roll_no + " " + x.full_name).toLowerCase())}">
+          <td>${esc(x.roll_no)}</td><td>${esc(x.full_name)}</td>
+          <td><span class="tag ${x.status || "none"}">${esc(x.status || (s.status === "open" ? "not marked" : "absent"))}</span></td>
+          <td>${esc(x.method === "auto_absent" ? "" : x.method || "")}</td><td class="small">${esc(x.note || "")}</td>
+          <td>${editable ? `<button class="btn small" data-fix="${x.id}" data-cur="${x.status || ""}">Change</button>` : ""}</td></tr>`).join("")}</table>`;
+      $("#rq", m.el).oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#rt tr[data-q]", m.el).forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
+      $$("[data-fix]", m.el).forEach((b) => (b.onclick = () => correctionDialog(s, r.students.find((x) => x.id === Number(b.dataset.fix)), () => draw(m))));
+      return r;
+    };
+    const m = modal({
+      title: `${deptName(s.department_id)} · ${typeLabel(s.session_type)} · ${fmtDate(s.session_date)}`,
+      body: `<p class="muted">Loading…</p>`, wide: true,
+      actions: [
+        ...(editable && s.status === "open" ? [{ label: "Close attendance", kind: "danger", onClick: async (c) => { const r = await rpc("close_session", { p_session: s.id }); s.status = "closed"; toast(`Closed: ${r.present} present`, "success"); draw(m); } }] : []),
+        ...(editable ? [{ label: "Alternative entry", onClick: async () => { const r = await rpc("session_roster", { p_session: s.id }); alternativeEntry(s, r.students, () => draw(m)); } }] : []),
+        { label: "Audit of this class", onClick: () => showAudit({ session: s.id }) },
+        { label: "Close", kind: "ghost", onClick: (c) => c() }]
+    });
+    draw(m).catch((e) => toast(S.errMsg(e), "error"));
+  }
+
+  function correctionDialog(s, st, after) {
+    const next = st.status === "present" ? "absent" : "present";
+    modal({
+      title: `Correct attendance – ${st.roll_no} ${st.full_name}`,
+      body: `<label>New status<select id="ns"><option value="present" ${next === "present" ? "selected" : ""}>Present</option>
+        <option value="absent" ${next === "absent" ? "selected" : ""}>Absent</option></select></label>
+        <label>Entry type<select id="nm"><option value="manual">Manual correction</option><option value="alternative">Alternative entry (no phone / technical problem)</option></select></label>
+        <label>Reason (required – saved in audit trail)<textarea id="nr" rows="3" placeholder="e.g. Scanned but network failed; verified present by faculty"></textarea></label>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() },
+        { label: "Save correction", kind: "primary", onClick: async (c, el) => {
+          const reason = $("#nr", el).value.trim();
+          if (reason.length < 5) return toast("Please write a clear reason.", "warn");
+          await rpc("correct_attendance", { p_session: s.id, p_student: st.id, p_status: $("#ns", el).value, p_method: $("#nm", el).value, p_reason: reason });
+          toast("Correction saved and logged", "success"); c(); after && after();
+        } }]
+    });
+  }
+
+  // ================================================================ REPORTS
+  async function viewReports() {
+    const main = $("#main");
+    if (needMasters(main)) return;
+    main.innerHTML = `<h1>Reports</h1>
+      <form class="filters card" id="flt">
+        <label>Department${deptSelect("dept", null, "view", true)}</label><label>Batch${batchSelect()}</label>
+        <label>Period<select name="mode"><option value="month">Month</option><option value="all">Cumulative (all to date)</option><option value="range">Custom range</option></select></label>
+        <label class="m-month">Month<input type="month" name="month" value="${S.thisMonth()}"></label>
+        <label class="m-range hide">From<input type="date" name="from"></label><label class="m-range hide">To<input type="date" name="to"></label>
+        <button class="btn primary">Generate</button></form>
+      <div id="rep"></div>`;
+    const f = $("#flt");
+    f.mode.onchange = () => {
+      $$(".m-month").forEach((x) => x.classList.toggle("hide", f.mode.value !== "month"));
+      $$(".m-range").forEach((x) => x.classList.toggle("hide", f.mode.value !== "range"));
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(f);
+      let from = null, to = null, periodText = "Cumulative to " + fmtDate(S.todayISO());
+      if (fd.get("mode") === "month") { [from, to] = S.monthRange(fd.get("month")); periodText = S.monthLabel(fd.get("month")); }
+      if (fd.get("mode") === "range") { from = fd.get("from"); to = fd.get("to"); if (!from || !to) return toast("Choose both dates", "warn"); periodText = `${fmtDate(from)} to ${fmtDate(to)}`; }
+      if (!fd.get("dept")) return toast("Choose a department", "warn");
+      const batch = Number(fd.get("batch"));
+      $("#rep").innerHTML = `<div class="card"><p class="muted">Calculating…</p></div>`;
+      if (fd.get("dept") === "ALL") {
+        try {
+          const all = await rpc("all_departments_summary", { p_batch_id: batch, p_from: from, p_to: to });
+          renderCombined(buildCombined(all.departments), { batch, batchName: all.batch, from, to, periodText });
+        } catch (er) { toast(S.errMsg(er), "error"); }
+        return;
+      }
+      const dept = Number(fd.get("dept"));
+      try {
+        const sum = await rpc("attendance_summary", { p_department_id: dept, p_batch_id: batch, p_from: from, p_to: to });
+        renderReport(buildSummary(sum), { dept, batch, from, to, periodText });
+      } catch (er) { toast(S.errMsg(er), "error"); }
+    };
+  }
+
+  function renderReport(B, P) {
+    const short = B.rows.filter((r) => r.short);
+    const sessions = B.types.reduce((a, t) => a + (B.rows[0] ? B.rows[0].cells[t.code].T : 0), 0);
+    const cls = (v, thr) => (v === null ? "" : v < thr ? "bad" : v < thr + 5 ? "warn" : "good");
+    $("#rep").innerHTML = `
+      <div class="stats">
+        <div class="stat"><b>${B.rows.length}</b><span>students</span></div>
+        <div class="stat"><b>${sessions}</b><span>sessions held</span></div>
+        <div class="stat ${short.length ? "bad" : "good"}"><b>${short.length}</b><span>with shortage</span></div>
+        <div class="stat"><b>${B.dept.theory_threshold}% / ${B.dept.practical_threshold}%</b><span>theory / practical required</span></div>
+      </div>
+      <div class="card">
+        <div class="toolbar"><b>${esc(B.dept.name)} · ${esc(B.batch)} · ${esc(P.periodText)}</b>
+          <span class="grow"></span>
+          <label class="check"><input type="checkbox" id="onlyShort"> Shortage only</label>
+          <input id="q" placeholder="Search" style="width:140px">
+          <button class="btn small" id="xls">⬇ Excel</button><button class="btn small" id="pdf">⬇ PDF</button>
+          <button class="btn small" id="pdfS">⬇ Shortage PDF</button>${canTake(B.dept.id) ? `<button class="btn small" id="alert">🔔 Send shortage alerts</button>` : ""}</div>
+        <div class="scroll"><table class="tbl rep" id="rt"><tr><th>Roll</th><th>Name</th>${B.types.map((t) => `<th>${esc(t.label)}</th>`).join("")}
+          <th>Theory %</th><th>Practical %</th><th>Status</th></tr>
+        ${B.rows.map((r) => `<tr data-short="${r.short ? 1 : 0}" data-q="${esc((r.roll_no + " " + r.full_name).toLowerCase())}">
+          <td>${esc(r.roll_no)}</td><td><a href="#" data-stu="${r.id}">${esc(r.full_name)}</a></td>
+          ${B.types.map((t) => { const c = r.cells[t.code]; return `<td class="nowrap">${c.P}/${c.T} <span class="muted small">${pctText(c.pct)}</span></td>`; }).join("")}
+          <td class="pct ${cls(r.cat.theory.pct, B.dept.theory_threshold)}">${pctText(r.cat.theory.pct)}</td>
+          <td class="pct ${cls(r.cat.practical.pct, B.dept.practical_threshold)}">${pctText(r.cat.practical.pct)}</td>
+          <td>${r.short ? `<span class="tag absent">Shortage</span>` : `<span class="tag present">Eligible</span>`}</td></tr>`).join("")}</table></div>
+        <p class="small muted">Theory group = ${esc(B.types.filter((t) => t.category !== "practical").map((t) => t.label).join(", ") || "–")};
+          Practical group = ${esc(B.types.filter((t) => t.category === "practical").map((t) => t.label).join(", ") || "–")}. Change grouping in Administration.</p>
+      </div>`;
+    const filter = () => {
+      const only = $("#onlyShort").checked, q = $("#q").value.toLowerCase();
+      $$("#rt tr[data-q]").forEach((tr) => (tr.style.display = (!only || tr.dataset.short === "1") && tr.dataset.q.includes(q) ? "" : "none"));
+    };
+    $("#onlyShort").onchange = filter; $("#q").oninput = filter;
+    $("#xls").onclick = async () => {
+      try {
+        const reg = await rpc("attendance_register", { p_department_id: P.dept, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+        exportSummaryExcel(B, reg, P.periodText);
+      } catch (e) { toast(S.errMsg(e), "error"); }
+    };
+    $("#pdf").onclick = () => exportSummaryPDF(B, P.periodText, false);
+    $("#pdfS").onclick = () => exportSummaryPDF(B, P.periodText, true);
+    if ($("#alert")) $("#alert").onclick = async () => {
+      try { const n = await rpc("send_shortage_alerts", { p_department_id: P.dept, p_batch_id: P.batch });
+        toast(n ? `${n} shortage notifications sent (based on cumulative attendance).` : "No new alerts (each student is alerted at most once a week).", "success", 6000);
+      } catch (e) { toast(S.errMsg(e), "error"); }
+    };
+    $$("[data-stu]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); studentDetail(B, B.rows.find((r) => r.id === Number(a.dataset.stu)), P); }));
+  }
+
+  async function studentDetail(B, r, P) {
+    const reg = await rpc("attendance_register", { p_department_id: P.dept, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+    const me = reg.students.find((x) => x.id === r.id) || { marks: {} };
+    modal({
+      title: `${r.roll_no} · ${r.full_name}`, wide: true,
+      body: `<p class="muted">${esc(B.dept.name)} · ${esc(B.batch)} · ${esc(P.periodText)}${r.mobile ? " · 📞 " + esc(r.mobile) : ""}</p>
+        <table class="tbl"><tr><th>Type</th><th>Present</th><th>Held</th><th>%</th></tr>
+        ${B.types.map((t) => `<tr><td>${esc(t.label)}</td><td>${r.cells[t.code].P}</td><td>${r.cells[t.code].T}</td><td>${pctText(r.cells[t.code].pct)}</td></tr>`).join("")}
+        <tr class="b"><td>Theory group</td><td>${r.cat.theory.P}</td><td>${r.cat.theory.T}</td><td>${pctText(r.cat.theory.pct)}</td></tr>
+        <tr class="b"><td>Practical group</td><td>${r.cat.practical.P}</td><td>${r.cat.practical.T}</td><td>${pctText(r.cat.practical.pct)}</td></tr></table>
+        <h3>Day-wise</h3><div class="scroll" style="max-height:300px"><table class="tbl"><tr><th>Date</th><th>Type</th><th>Topic</th><th>Status</th></tr>
+        ${reg.sessions.slice().reverse().map((s) => { const v = me.marks[s.id] || "-"; return `<tr><td>${fmtDate(s.date)}</td><td>${esc(typeLabel(s.type))}</td><td>${esc(s.topic || "")}</td>
+          <td><span class="tag ${v.startsWith("P") ? "present" : v.startsWith("A") ? "absent" : ""}">${v.startsWith("P") ? "Present" : v.startsWith("A") ? "Absent" : s.status}</span>${v.endsWith("*") ? " *" : ""}</td></tr>`; }).join("")}</table></div>`
+    });
+  }
+
+  // ================================================================ STUDENTS & DEVICES
+  async function viewStudents() {
+    const main = $("#main");
+    if (!isAdminRole()) { main.innerHTML = `<div class="card"><p>Only the administrator manages students and phones.</p></div>`; return; }
+    if (needMasters(main)) return;
+    const pend = await rpc("pending_devices").catch(() => []);
+    main.innerHTML = `<h1>Students & devices</h1>
+      ${pend.length ? `<div class="card attention"><h2>Phone change requests (${pend.length})</h2>
+        <p class="small">Approve only after the student has met you in person. Approving disables the old phone.</p>
+        <table class="tbl"><tr><th>Student</th><th>Batch</th><th>Old phone</th><th>New phone</th><th>Requested</th><th></th></tr>
+        ${pend.map((p) => `<tr><td><b>${esc(p.roll_no)}</b> ${esc(p.full_name)}</td><td>${esc(p.batch)}</td><td class="small">${esc(p.old_device || "–")}</td>
+        <td class="small">${esc(p.label || "")}</td><td>${fmtDateTime(p.requested_at)}</td>
+        <td class="nowrap"><button class="btn small ok" data-ap="${p.id}">Approve</button> <button class="btn small danger" data-rj="${p.id}">Reject</button></td></tr>`).join("")}</table></div>` : ""}
+      <div class="card"><div class="toolbar"><label>Batch ${batchSelect("batch")}</label><span class="grow"></span>
+        <input id="q" placeholder="Search" style="width:150px">
+        <button class="btn small" id="tpl">⬇ Import template</button>
+        <label class="btn small primary">⬆ Import Excel<input type="file" id="imp" accept=".xlsx,.xls,.csv" hidden></label>
+        <button class="btn small" id="add">+ Add student</button></div>
+        <div id="stuList"><p class="muted">Loading…</p></div></div>`;
+    $$("[data-ap]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.ap), p_approve: true }); toast("New phone approved", "success"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
+    $$("[data-rj]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.rj), p_approve: false }); toast("Request rejected"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
+    const bsel = $("select[name=batch]");
+    const load = () => loadStudents(Number(bsel.value));
+    bsel.onchange = load;
+    $("#q").oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#stuList tr[data-q]").forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
+    $("#tpl").onclick = () => {
+      const ws = XLSX.utils.aoa_to_sheet([["Roll No", "Name", "Mobile", "Email"], ["25001", "Example Student", "9876543210", "student@example.com"]]);
+      ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 28 }];
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Students"); XLSX.writeFile(wb, "SAMS_student_import_template.xlsx");
+    };
+    $("#imp").onchange = (e) => importStudents(e.target.files[0], Number(bsel.value)).finally(() => { e.target.value = ""; load(); });
+    $("#add").onclick = () => editStudent(null, Number(bsel.value), load);
+    load();
+  }
+
+  async function loadStudents(batch) {
+    const list = await rpc("students_overview", { p_batch_id: batch }).catch((e) => { toast(S.errMsg(e), "error"); return []; });
+    const reg = list.filter((s) => s.registered).length;
+    $("#stuList").innerHTML = `<p class="small">${list.length} students · ${reg} registered · ${list.length - reg} not yet registered</p>
+      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Phone</th><th>Status</th><th></th></tr>
+      ${list.map((s) => `<tr data-q="${esc((s.roll_no + " " + s.full_name + " " + (s.mobile || "")).toLowerCase())}" class="${s.status !== "active" ? "dim" : ""}">
+        <td>${esc(s.roll_no)}</td><td>${esc(s.full_name)}</td><td>${esc(s.mobile || "")}</td><td class="small">${esc(s.email || "")}</td>
+        <td>${s.registered ? "✓" : `<span class="muted">no</span>`}</td>
+        <td class="small">${esc(s.device || "")}${s.pending_device ? ` <span class="tag warn">change requested</span>` : ""}</td>
+        <td>${esc(s.status)}</td>
+        <td class="nowrap"><button class="btn small" data-ed="${s.id}">Edit</button>
+          ${s.registered ? `<button class="btn small ghost" data-rs="${s.id}">Reset login/phone</button>` : ""}</td></tr>`).join("")}</table></div>`;
+    $$("[data-ed]").forEach((b) => (b.onclick = () => editStudent(list.find((s) => s.id === Number(b.dataset.ed)), batch, () => loadStudents(batch))));
+    $$("[data-rs]").forEach((b) => (b.onclick = () => {
+      const s = list.find((x) => x.id === Number(b.dataset.rs));
+      modal({ title: "Reset registration?", body: `<p><b>${esc(s.roll_no)} ${esc(s.full_name)}</b> will be logged out and the registered phone removed.
+        The student must use <b>New registration</b> again (with roll no + mobile/email) on the phone they want to use. Attendance records are not affected.</p>
+        <p class="small">Use this for forgotten passwords or a lost/changed phone.</p>`,
+        actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Reset", kind: "danger", onClick: async (c) => {
+          await rpc("reset_student", { p_student: s.id }); toast("Registration reset", "success"); c(); loadStudents(batch); } }] });
+    }));
+  }
+
+  async function importStudents(file, batch) {
+    if (!file) return;
+    const wb = XLSX.read(await file.arrayBuffer());
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
+    const pick = (r, keys) => { for (const k of Object.keys(r)) if (keys.some((x) => k.toLowerCase().replace(/[^a-z]/g, "").includes(x))) return String(r[k]).trim(); return ""; };
+    const data = rows.map((r) => ({ roll_no: pick(r, ["roll", "regno", "enrol"]), full_name: pick(r, ["name"]), mobile: pick(r, ["mobile", "phone", "contact"]), email: pick(r, ["email", "mail"]) }))
+      .filter((r) => r.roll_no && r.full_name);
+    if (!data.length) return toast("No rows found. Columns needed: Roll No, Name, Mobile, Email.", "error", 6000);
+    return new Promise((resolve) => modal({
+      title: `Import ${data.length} students into ${batchName(batch)}?`,
+      body: `<p class="small">First rows:</p><table class="tbl">${data.slice(0, 5).map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${esc(r.mobile)}</td><td>${esc(r.email)}</td></tr>`).join("")}</table>
+        <p class="small">Existing roll numbers are updated; new ones are added. Each student needs a mobile <i>or</i> email to register.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => { c(); resolve(); } },
+        { label: "Import", kind: "primary", onClick: async (c) => {
+          const r = await rpc("import_students", { p_batch_id: batch, p_rows: data });
+          toast(`Imported: ${r.inserted} new, ${r.updated} updated, ${r.skipped} skipped`, "success", 6000); c(); resolve(); } }]
+    }));
+  }
+
+  function editStudent(s, batch, after) {
+    modal({
+      title: s ? `Edit ${s.roll_no}` : `Add student to ${batchName(batch)}`,
+      body: `<label>Roll No<input id="e_roll" value="${esc(s ? s.roll_no : "")}" ${s ? "disabled" : ""}></label>
+        <label>Name<input id="e_name" value="${esc(s ? s.full_name : "")}"></label>
+        <label>Mobile<input id="e_mob" value="${esc(s ? s.mobile || "" : "")}"></label>
+        <label>Email<input id="e_mail" value="${esc(s ? s.email || "" : "")}"></label>
+        ${s ? `<label>Status<select id="e_st"><option value="active" ${s.status === "active" ? "selected" : ""}>Active</option><option value="inactive" ${s.status !== "active" ? "selected" : ""}>Inactive (left / transferred)</option></select></label>` : ""}`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Save", kind: "primary", onClick: async (c, el) => {
+        const rec = { full_name: $("#e_name", el).value.trim(), mobile: $("#e_mob", el).value.trim() || null, email: ($("#e_mail", el).value.trim().toLowerCase()) || null };
+        if (!rec.full_name) return toast("Name is required", "warn");
+        let res;
+        if (s) res = await sb.from("students").update({ ...rec, status: $("#e_st", el).value }).eq("id", s.id);
+        else { const roll = $("#e_roll", el).value.trim(); if (!roll) return toast("Roll No is required", "warn"); res = await sb.from("students").insert({ ...rec, roll_no: roll, batch_id: batch }); }
+        if (res.error) return toast(S.errMsg(res.error), "error");
+        toast("Saved", "success"); c(); after && after();
+      } }]
+    });
+  }
+
+  // ================================================================ AUDIT
+  async function viewAudit() {
+    const main = $("#main");
+    if (needMasters(main)) return;
+    const [from, to] = S.monthRange(S.thisMonth());
+    main.innerHTML = `<h1>Audit trail</h1><p class="muted">Every manual correction and alternative entry, with reason, faculty and time. Records cannot be edited or deleted.</p>
+      <form class="filters card" id="flt"><label>Department${deptSelect("dept")}</label><label>Batch${batchSelect()}</label>
+      <label>Class date from<input type="date" name="from" value="${from}"></label><label>to<input type="date" name="to" value="${to}"></label>
+      <button class="btn primary">Show</button></form><div id="al" class="card"></div>`;
+    $("#flt").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target);
+      showAudit({ dept: f.get("dept"), batch: f.get("batch"), from: f.get("from"), to: f.get("to") }, $("#al")); };
+    $("#flt").requestSubmit();
+  }
+
+  async function showAudit(flt, target) {
+    let q = sb.from("attendance_audit").select("*, students(roll_no, full_name), class_sessions!inner(session_date, session_type, department_id, batch_id, topic)")
+      .order("changed_at", { ascending: false }).limit(1000);
+    if (flt.session) q = q.eq("session_id", flt.session);
+    if (flt.dept) q = q.eq("class_sessions.department_id", flt.dept);
+    if (flt.batch) q = q.eq("class_sessions.batch_id", flt.batch);
+    if (flt.from) q = q.gte("class_sessions.session_date", flt.from);
+    if (flt.to) q = q.lte("class_sessions.session_date", flt.to);
+    const { data, error } = await q;
+    if (error) return toast(S.errMsg(error), "error");
+    const html = data.length ? `<div class="toolbar"><span class="grow"></span><button class="btn small" id="axls">⬇ Excel</button></div>
+      <div class="scroll"><table class="tbl"><tr><th>Changed at</th><th>Class</th><th>Student</th><th>Change</th><th>Type</th><th>Reason</th><th>By</th></tr>
+      ${data.map((a) => `<tr><td class="nowrap">${fmtDateTime(a.changed_at)}</td><td>${fmtDate(a.class_sessions.session_date)} ${esc(typeLabel(a.class_sessions.session_type))}</td>
+      <td><b>${esc(a.students.roll_no)}</b> ${esc(a.students.full_name)}</td><td>${esc(a.old_status || "none")} → <b>${esc(a.new_status)}</b></td>
+      <td>${esc(a.new_method)}</td><td class="small">${esc(a.reason)}</td><td>${esc(a.changed_by_name || "")}</td></tr>`).join("")}</table></div>`
+      : `<p class="muted">No corrections found.</p>`;
+    if (target) target.innerHTML = html; else modal({ title: "Audit trail", body: html, wide: true });
+    const b = $("#axls"); if (b) b.onclick = () => {
+      const ws = XLSX.utils.json_to_sheet(data.map((a) => ({ "Changed at": fmtDateTime(a.changed_at), "Class date": a.class_sessions.session_date,
+        "Type": typeLabel(a.class_sessions.session_type), "Roll No": a.students.roll_no, "Name": a.students.full_name,
+        "Old": a.old_status || "", "New": a.new_status, "Entry": a.new_method, "Reason": a.reason, "By": a.changed_by_name })));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Audit"); XLSX.writeFile(wb, "SAMS_audit_trail.xlsx");
+    };
+  }
+
+  // ================================================================ ADMIN
+  async function viewAdmin() {
+    const main = $("#main");
+    if (state.me.role !== "admin") { main.innerHTML = `<p>Admins only.</p>`; return; }
+    await loadMasters();
+    const { data: staff } = await sb.from("staff").select("*").order("status").order("full_name");
+    const st = state.settings;
+    main.innerHTML = `<h1>Administration</h1>
+      <div class="grid2">
+      <div class="card"><h2>Departments & eligibility thresholds</h2>
+        <table class="tbl" id="dt"><tr><th>Name</th><th>Code</th><th>Theory %</th><th>Practical %</th><th></th></tr>
+        ${state.departments.map((d) => `<tr data-id="${d.id}"><td><input value="${esc(d.name)}" data-k="name"></td><td><input value="${esc(d.code || "")}" data-k="code" style="width:70px"></td>
+          <td><input type="number" min="0" max="100" value="${d.theory_threshold}" data-k="theory_threshold" style="width:70px"></td>
+          <td><input type="number" min="0" max="100" value="${d.practical_threshold}" data-k="practical_threshold" style="width:70px"></td>
+          <td><button class="btn small" data-save>Save</button></td></tr>`).join("")}
+        <tr data-new><td><input placeholder="New department" data-k="name"></td><td><input data-k="code" style="width:70px"></td>
+          <td><input type="number" value="75" data-k="theory_threshold" style="width:70px"></td><td><input type="number" value="80" data-k="practical_threshold" style="width:70px"></td>
+          <td><button class="btn small primary" data-save>Add</button></td></tr></table></div>
+      <div class="card"><h2>MBBS batches</h2>
+        <table class="tbl" id="bt"><tr><th>Batch name</th><th>Start year</th><th>Active</th><th></th></tr>
+        ${state.batches.map((b) => `<tr data-id="${b.id}"><td><input value="${esc(b.name)}" data-k="name"></td><td><input type="number" value="${b.start_year || ""}" data-k="start_year" style="width:80px"></td>
+          <td><input type="checkbox" ${b.active ? "checked" : ""} data-k="active"></td><td><button class="btn small" data-save>Save</button></td></tr>`).join("")}
+        <tr data-new><td><input placeholder="e.g. MBBS 2025-26" data-k="name"></td><td><input type="number" data-k="start_year" style="width:80px"></td>
+          <td><input type="checkbox" checked data-k="active"></td><td><button class="btn small primary" data-save>Add</button></td></tr></table></div>
+      </div>
+      <div class="card"><h2>Staff accounts</h2>
+        <p class="small muted">Staff create their own account from the login page; approve them here and choose the role.<br>
+        <b>Faculty</b>: takes and sees attendance of their own department only (department required).
+        <b>Dean office viewer</b>: can only view and download – choose one department, or "All departments".
+        <b>Admin</b>: everything, including students, phones and settings.</p>
+        <table class="tbl" id="st"><tr><th>Name</th><th>Email</th><th>Mobile</th><th>Department</th><th>Role</th><th>Status</th><th></th></tr>
+        ${staff.map((u) => `<tr data-id="${u.user_id}" class="${u.status === "pending" ? "attention" : ""}"><td>${esc(u.full_name)}</td><td class="small">${esc(u.email)}</td><td>${esc(u.mobile || "")}</td>
+          <td><select data-k="department_id">${options(state.departments, "id", "name", u.department_id, "— none / All departments —")}</select></td>
+          <td><select data-k="role">${[["faculty", "Faculty"], ["viewer", "Dean office viewer"], ["admin", "Admin"]].map(([v, l]) =>
+            `<option value="${v}" ${u.role === v ? "selected" : ""}>${l}</option>`).join("")}</select></td>
+          <td><select data-k="status">${["pending", "active", "disabled"].map((x) => `<option ${u.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></td>
+          <td><button class="btn small" data-save>Save</button></td></tr>`).join("")}</table></div>
+      <div class="card"><h2>Settings</h2>
+        <div class="grid3">
+          <label>Institution name<input id="s_inst" value="${esc(st.institution_name || "")}"></label>
+          <label>QR refresh interval (seconds)<input id="s_int" type="number" min="5" max="60" value="${esc(st.qr_interval_sec || 10)}"></label>
+          <label>Min. sessions before shortage alerts<input id="s_min" type="number" min="1" value="${esc(st.min_sessions_for_alert || 5)}"></label>
+        </div>
+        <h3>Session types → eligibility group</h3>
+        <table class="tbl" id="tt"><tr><th>Type</th><th>Label</th><th>Counts towards</th></tr>
+        ${state.types.map((t) => `<tr data-code="${t.code}"><td>${esc(t.code)}</td><td><input value="${esc(t.label)}" data-k="label"></td>
+          <td><select data-k="category"><option value="theory" ${t.category === "theory" ? "selected" : ""}>Theory</option><option value="practical" ${t.category === "practical" ? "selected" : ""}>Practical</option></select></td></tr>`).join("")}</table>
+        <button class="btn primary" id="saveSet">Save settings</button></div>`;
+
+    const rowVals = (tr) => Object.fromEntries($$("[data-k]", tr).map((i) => [i.dataset.k, i.type === "checkbox" ? i.checked : i.type === "number" ? (i.value === "" ? null : Number(i.value)) : i.value.trim() || null]));
+    const bindTable = (sel, table) => $$(`${sel} [data-save]`).forEach((b) => (b.onclick = async () => {
+      const tr = b.closest("tr"); const v = rowVals(tr);
+      if (!v.name) return toast("Name is required", "warn");
+      const res = tr.dataset.new !== undefined ? await sb.from(table).insert(v) : await sb.from(table).update(v).eq("id", tr.dataset.id);
+      if (res.error) return toast(S.errMsg(res.error), "error");
+      toast("Saved", "success"); viewAdmin();
+    }));
+    bindTable("#dt", "departments"); bindTable("#bt", "batches");
+    $$("#st [data-save]").forEach((b) => (b.onclick = async () => {
+      const tr = b.closest("tr"); const v = rowVals(tr);
+      if (v.role === "faculty" && !v.department_id) return toast("Choose a department for this faculty account.", "warn", 5000);
+      try { await rpc("admin_update_staff", { p_user: tr.dataset.id, p_role: v.role, p_status: v.status, p_department_id: v.department_id ? Number(v.department_id) : null });
+        toast("Saved", "success"); } catch (e) { toast(S.errMsg(e), "error"); }
+    }));
+    $("#saveSet").onclick = async () => {
+      const types = $$("#tt tr[data-code]").map((tr) => ({ code: tr.dataset.code, label: $("[data-k=label]", tr).value.trim() || tr.dataset.code, category: $("[data-k=category]", tr).value }));
+      const int = Math.max(5, Math.min(60, Number($("#s_int").value) || 10));
+      const rows = [{ key: "institution_name", value: $("#s_inst").value.trim() }, { key: "qr_interval_sec", value: int },
+        { key: "min_sessions_for_alert", value: Number($("#s_min").value) || 5 }, { key: "session_types", value: types }];
+      const { error } = await sb.from("app_settings").upsert(rows);
+      if (error) return toast(S.errMsg(error), "error");
+      toast("Settings saved", "success"); await loadMasters(); renderShell();
+    };
+  }
+
+  window.addEventListener("beforeunload", (e) => { if (state.live) { e.preventDefault(); e.returnValue = ""; } });
+  boot().catch((e) => { app.innerHTML = `<div class="auth-card"><h1>Error</h1><p>${esc(S.errMsg(e))}</p></div>`; });
+})();
