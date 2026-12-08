@@ -146,23 +146,78 @@
     const ov = document.createElement("div");
     ov.className = "scan-overlay";
     ov.innerHTML = `<div class="scan-top"><b>Point camera at the QR on the screen</b><button class="icon-btn light" id="sx">✕</button></div>
-      <div id="reader"></div><p class="scan-tip">Hold steady · the code changes every few seconds</p>`;
+      <div class="reader-wrap"><div id="reader"></div><div class="scan-frame"><i></i><i></i><i></i><i></i></div></div>
+      <div class="zoom-bar hide" id="zbar">
+        <button class="zbtn" data-z="out" aria-label="Zoom out">−</button>
+        <input type="range" id="zr" min="1" max="1" step="0.1" value="1" aria-label="Zoom">
+        <button class="zbtn" data-z="in" aria-label="Zoom in">+</button>
+        <span id="zv">1.0×</span>
+      </div>
+      <div class="zoom-quick hide" id="zq"></div>
+      <p class="scan-tip" id="stip">The whole screen is scanned – the QR does not need to fit inside the corners.<br>Sitting far away? Use <b>zoom</b> (slider or pinch with two fingers).</p>`;
     document.body.appendChild(ov);
     $("#sx").onclick = () => { stopScanner(); ov.remove(); };
     let busy = false;
     try {
-      st.scanner = new Html5Qrcode("reader", { verbose: false });
-      await st.scanner.start({ facingMode: "environment" }, { fps: 12, qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.85); return { width: s, height: s }; } },
+      const fmt = window.Html5QrcodeSupportedFormats ? [Html5QrcodeSupportedFormats.QR_CODE] : undefined;
+      st.scanner = new Html5Qrcode("reader", { verbose: false, formatsToSupport: fmt,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true } });   // phone's built-in fast QR reader when available
+      await st.scanner.start({ facingMode: "environment" }, {
+          fps: 15, disableFlip: true,                                      // no qrbox = the WHOLE camera picture is searched
+          videoConstraints: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } }  // high resolution = sharper small QR
+        },
         async (text) => {
           if (busy) return; busy = true;
+          if (navigator.vibrate) navigator.vibrate(40);
           await stopScanner();
           ov.remove();
           submitScan(text);
         }, () => {});
+      setupZoom(ov);
     } catch (e) {
       ov.remove(); stopScanner();
       toast("Camera not available. Allow camera permission for this site in browser settings.", "error", 7000);
     }
+  }
+
+  // Real CAMERA zoom (sharp) instead of zooming the screen (blurred)
+  function setupZoom(ov) {
+    let caps = {};
+    try { caps = st.scanner.getRunningTrackCapabilities() || {}; } catch (e) { caps = {}; }
+    try { st.scanner.applyVideoConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {}); } catch (e) { /* not supported */ }
+    if (!caps.zoom || !(caps.zoom.max > (caps.zoom.min || 1))) {
+      $("#stip", ov).innerHTML = "The whole screen is scanned – the QR does not need to fit inside the corners.<br>" +
+        "This phone does not allow camera zoom here: hold the phone steady, or ask the teacher to show the QR in full screen.";
+      return;
+    }
+    const min = caps.zoom.min || 1, max = Math.min(caps.zoom.max, 10), step = caps.zoom.step || 0.1;
+    const zr = $("#zr", ov), zv = $("#zv", ov);
+    zr.min = min; zr.max = max; zr.step = step;
+    let cur = min, pending = null;
+    const apply = (v) => {
+      cur = Math.max(min, Math.min(max, Number(v)));
+      zr.value = cur; zv.textContent = cur.toFixed(1) + "×";
+      localStorage.setItem("sams_zoom", cur);
+      clearTimeout(pending);
+      pending = setTimeout(() => { try { st.scanner && st.scanner.applyVideoConstraints({ advanced: [{ zoom: cur }] }).catch(() => {}); } catch (e) { /* ignore */ } }, 60);
+    };
+    $("#zbar", ov).classList.remove("hide");
+    const quick = [1, 2, 3, 5].filter((q) => q >= min && q <= max);
+    if (max > quick[quick.length - 1]) quick.push(Math.floor(max));
+    $("#zq", ov).innerHTML = quick.map((q) => `<button class="zbtn small" data-q="${q}">${q}×</button>`).join("");
+    $("#zq", ov).classList.remove("hide");
+    $$("[data-q]", ov).forEach((b) => (b.onclick = () => apply(b.dataset.q)));
+    zr.oninput = () => apply(zr.value);
+    $("[data-z=in]", ov).onclick = () => apply(cur + 0.5);
+    $("[data-z=out]", ov).onclick = () => apply(cur - 0.5);
+    // pinch with two fingers on the camera picture = camera zoom
+    let d0 = 0, z0 = cur;
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const wrap = $(".reader-wrap", ov);
+    wrap.addEventListener("touchstart", (e) => { if (e.touches.length === 2) { d0 = dist(e.touches); z0 = cur; } }, { passive: true });
+    wrap.addEventListener("touchmove", (e) => { if (e.touches.length === 2 && d0) { e.preventDefault(); apply(z0 * dist(e.touches) / d0); } }, { passive: false });
+    wrap.addEventListener("touchend", () => { d0 = 0; });
+    apply(Number(localStorage.getItem("sams_zoom")) || min);   // remember the student's zoom for next class
   }
   async function stopScanner() {
     if (st.scanner) { try { await st.scanner.stop(); st.scanner.clear(); } catch (e) { /* already stopped */ } st.scanner = null; }

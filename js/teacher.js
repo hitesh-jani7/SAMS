@@ -386,7 +386,7 @@
           <div id="qr" class="qr"></div>
           <div class="bar"><div id="bar"></div></div>
           <p class="qr-hint">Open <b>SAMS Student</b> → <b>Scan QR</b>. Code refreshes every ${s.qr_interval_sec} s.</p>
-          <button class="btn ghost small" id="fs">⛶ Full screen</button>
+          <button class="btn ghost small" id="fs">⛶ Full screen (best for large halls)</button>
         </div>
         <div class="live-side">
           <div class="btn-col">
@@ -419,9 +419,10 @@
     if (w === L.win) return;
     L.win = w;
     const sig = (await hmacHex(L.s.secret, `${L.s.id}:${w}`)).slice(0, 16);
-    const text = `SAMS1.${L.s.id}.${w}.${sig}`;
-    const qr = window.qrcode(0, "M"); qr.addData(text); qr.make();
-    const box = $("#qr"); if (box) box.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+    // Upper-case "alphanumeric" QR with low error correction = fewer, BIGGER squares -> readable from the back benches
+    const text = `SAMS1.${L.s.id}.${w}.${sig}`.toUpperCase();
+    const qr = window.qrcode(0, "L"); qr.addData(text, "Alphanumeric"); qr.make();
+    const box = $("#qr"); if (box) box.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 3, scalable: true });
   }
 
   async function refreshRoster() {
