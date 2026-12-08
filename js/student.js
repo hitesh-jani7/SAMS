@@ -30,6 +30,41 @@
     catch (e) { if (/SESSION_EXPIRED/.test(e.message || "")) { logout(true); throw new Error("Please log in again."); } throw e; }
   }
 
+  // ---------- install to home screen ----------
+  let installEvt = null;
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; drawInstall(); });
+  window.addEventListener("appinstalled", () => { installEvt = null; drawInstall(); toast("SAMS installed – open it from your home screen.", "success", 6000); });
+  const UA = navigator.userAgent;
+  const isIOS = /iPhone|iPad|iPod/.test(UA) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  // WhatsApp / Instagram / Facebook / Telegram open links in their own mini-browser, which cannot install apps
+  const inAppBrowser = /WhatsApp|Instagram|FBAN|FBAV|FB_IAB|Telegram|Snapchat|Line\/|; wv\)/i.test(UA);
+
+  function installHtml() {
+    if (isStandalone()) return "";
+    const link = location.origin + location.pathname;
+    if (inAppBrowser) return `<div class="install-card warn"><b>Open SAMS in ${isIOS ? "Safari" : "Chrome"}</b>
+      <p>You opened this link inside WhatsApp (or another app), which cannot install SAMS.</p>
+      <p>${isIOS ? "Tap the <b>⋯</b> or <b>Share</b> icon → <b>Open in Safari</b>." : "Tap <b>⋮</b> (top right) → <b>Open in Chrome</b> / <b>Open in browser</b>."}
+      Or copy the link and paste it in ${isIOS ? "Safari" : "Chrome"}:</p>
+      <div class="copy-row"><input value="${esc(link)}" readonly id="ilink"><button class="btn small" id="icopy">Copy</button></div></div>`;
+    if (installEvt) return `<div class="install-card"><b>Install the SAMS app</b><p>Adds a SAMS icon to your home screen – opens like a normal app.</p>
+      <button class="btn primary block" id="ibtn">⬇ Install SAMS</button></div>`;
+    if (isIOS) return `<div class="install-card"><b>Add SAMS to your Home Screen (iPhone)</b>
+      <ol><li>Open this page in <b>Safari</b>.</li><li>Tap the <b>Share</b> button <span class="ios-share">⬆</span> (bottom of the screen).</li>
+      <li>Scroll down and tap <b>Add to Home Screen</b> → <b>Add</b>.</li><li>Open SAMS from the new icon and register / log in <b>there</b>.</li></ol></div>`;
+    return `<div class="install-card"><b>Add SAMS to your Home Screen</b>
+      <p class="small">Opened from WhatsApp? First tap <b>⋮</b> → <b>Open in Chrome</b>.</p>
+      <ol><li>Open this page in <b>Chrome</b>.</li><li>Tap <b>⋮</b> (top right).</li><li>Tap <b>Add to Home screen</b> or <b>Install app</b> → <b>Install</b>.</li></ol>
+      <p class="small">Samsung Internet: tap <b>☰</b> → <b>Add page to</b> → <b>Home screen</b>.</p></div>`;
+  }
+  function drawInstall() {
+    const box = $("#installBox"); if (!box) return;
+    box.innerHTML = installHtml();
+    const b = $("#ibtn"); if (b) b.onclick = async () => { installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* ignore */ } installEvt = null; drawInstall(); };
+    const c = $("#icopy"); if (c) c.onclick = async () => { try { await navigator.clipboard.writeText($("#ilink").value); toast("Link copied – paste it in your browser", "success"); } catch (e) { $("#ilink").select(); } };
+  }
+
   // ---------- boot ----------
   async function boot() {
     S.registerSW();
@@ -56,7 +91,8 @@
     app.innerHTML = `<div class="auth-card student">
       <img src="icons/sams-192.png" class="logo" alt="SAMS"><h1>SAMS</h1><p class="muted">Smart Attendance Management System</p>
       <div class="seg"><button class="${mode === "login" ? "on" : ""}" data-m="login">Login</button><button class="${mode === "register" ? "on" : ""}" data-m="register">New registration</button></div>
-      ${iOS && !standalone ? `<div class="note small">iPhone: first tap <b>Share → Add to Home Screen</b>, open SAMS from the home-screen icon, and register/log in <b>there</b>. Otherwise your phone may be treated as a new device.</div>` : ""}
+      <div id="installBox"></div>
+      ${iOS && !standalone ? `<div class="note small">iPhone: add SAMS to the Home Screen <b>first</b>, then register / log in from the home-screen icon. Otherwise your phone may be treated as a new device.</div>` : ""}
       ${mode === "login" ? `<form id="f">
           <label>Mobile number / email / roll no<input name="id" required autocomplete="username"></label>
           <label>Password<input name="pw" type="password" required autocomplete="current-password"></label>
@@ -72,6 +108,7 @@
           <p class="small muted">This phone will be your registered device. Attendance can be marked only from it.</p>`}
     </div>`;
     $$("[data-m]").forEach((b) => (b.onclick = () => renderAuth(b.dataset.m)));
+    drawInstall();
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -120,11 +157,13 @@
   async function vHome() {
     const v = $("#view");
     v.innerHTML = `<button class="scan-btn" id="scan" ${st.me.device !== "active" ? "disabled" : ""}><span>⌖</span>Scan QR to mark attendance</button>
-      <div id="sum"><p class="muted center">Loading your attendance…</p></div>`;
+      <div id="sum"><p class="muted center">Loading your attendance…</p></div><div id="installBox"></div>`;
     $("#scan").onclick = openScanner;
+    drawInstall();
     try {
       const data = await call("student_summary");
-      $("#sum").innerHTML = data.length ? data.map(deptCard).join("") : `<div class="card"><p class="muted">No attendance recorded yet.</p></div>`;
+      const depts = (data || []).filter((d) => (d.rows || []).length);
+      $("#sum").innerHTML = depts.length ? depts.map(deptCard).join("") : `<div class="card"><p class="muted">No attendance recorded yet.</p></div>`;
     } catch (e) { $("#sum").innerHTML = `<p class="muted center">${esc(S.errMsg(e))}</p>`; }
   }
 
