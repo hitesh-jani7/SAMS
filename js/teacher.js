@@ -204,8 +204,10 @@
   }
   const batchSelect = (name = "batch", selected) =>
     `<select name="${name}" required>${options(activeBatches(), "id", "name", selected ?? (activeBatches()[0] || {}).id, "Select batch")}</select>`;
-  const typeSelect = (name = "type", selected) =>
-    `<select name="${name}" required>${options(state.types, "code", "label", selected || "theory")}</select>`;
+  // session types usable for a department: active, and for all departments or this department
+  const typesFor = (deptId) => state.types.filter((t) => t.active !== false && (!t.department_id || Number(t.department_id) === Number(deptId)));
+  const typeSelect = (name = "type", selected, deptId) =>
+    `<select name="${name}" required>${options(deptId ? typesFor(deptId) : state.types.filter((t) => t.active !== false), "code", "label", selected || "theory")}</select>`;
 
   function needMasters(main) {
     if (role() === "faculty" && !state.me.department_id) {
@@ -296,7 +298,7 @@
         <h2>Start a new class</h2>
         <label>Department${deptSelect("dept_start", null, "take")}</label>
         <label>MBBS batch${batchSelect()}</label>
-        <label>Session type${typeSelect()}</label>
+        <label>Session type<span id="typeBox">${typeSelect("type", null, state.me.department_id || (takeDepts()[0] || {}).id)}</span></label>
         <label>Students attending<select name="group" id="grpSel"><option value="">Whole batch (all students)</option></select>
           <span class="small muted" id="grpInfo"></span></label>
         <label>Topic (optional)<input name="topic" placeholder="e.g. Cardiac cycle"></label>
@@ -329,7 +331,13 @@
           : "No practical groups set for this batch yet (see 'Practical groups' in the menu).";
       } catch (e) { /* ignore */ }
     };
-    $("#start select[name=batch]").onchange = loadGroups; $("#start select[name=dept_start]").onchange = loadGroups; loadGroups();
+    const loadTypes = () => {
+      const dp = $("#start select[name=dept_start]").value, cur = ($("#start select[name=type]") || {}).value;
+      $("#typeBox").innerHTML = typeSelect("type", typesFor(dp).some((t) => t.code === cur) ? cur : null, dp);
+    };
+    $("#start select[name=batch]").onchange = loadGroups;
+    $("#start select[name=dept_start]").onchange = () => { loadTypes(); loadGroups(); };
+    loadTypes(); loadGroups();
     $("#start").onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -1233,9 +1241,20 @@
           <label>Min. sessions before shortage alerts<input id="s_min" type="number" min="1" value="${esc(st.min_sessions_for_alert || 5)}"></label>
         </div>
         <h3>Session types → eligibility group</h3>
-        <table class="tbl" id="tt"><tr><th>Type</th><th>Label</th><th>Counts towards</th></tr>
-        ${state.types.map((t) => `<tr data-code="${t.code}"><td>${esc(t.code)}</td><td><input value="${esc(t.label)}" data-k="label"></td>
-          <td><select data-k="category"><option value="theory" ${t.category === "theory" ? "selected" : ""}>Theory</option><option value="practical" ${t.category === "practical" ? "selected" : ""}>Practical</option></select></td></tr>`).join("")}</table>
+        <p class="small muted">The six standard types are always available. Use <b>Add session type</b> for others, e.g. <i>Histology practical</i> or
+          <i>Dissection</i> for Anatomy – choose the department (or all departments) and whether it counts towards <b>Theory</b> or <b>Practical</b> attendance.
+          A type that has been used cannot be deleted; untick <b>Active</b> to hide it from new classes (past records stay).</p>
+        <table class="tbl" id="tt"><tr><th>Type</th><th>Label (shown to everyone)</th><th>Department</th><th>Counts towards</th><th>Active</th></tr>
+        ${state.types.map((t) => `<tr data-code="${esc(t.code)}" data-custom="${t.custom ? 1 : 0}">
+          <td class="small">${t.custom ? `<span class="tag open">other</span>` : esc(t.code)}</td>
+          <td><input value="${esc(t.label)}" data-k="label" maxlength="40"></td>
+          <td>${t.custom ? `<select data-k="department_id">${options(state.departments, "id", "name", t.department_id || "", "All departments")}</select>` : `<span class="muted">All departments</span>`}</td>
+          <td><select data-k="category"><option value="theory" ${t.category === "theory" ? "selected" : ""}>Theory</option><option value="practical" ${t.category === "practical" ? "selected" : ""}>Practical</option></select></td>
+          <td>${t.custom ? `<input type="checkbox" data-k="active" ${t.active !== false ? "checked" : ""}>` : `<span class="muted">✓</span>`}</td></tr>`).join("")}
+        <tr id="newType"><td class="small"><b>+ New</b></td><td><input id="nt_label" placeholder="e.g. Histology practical" maxlength="40"></td>
+          <td><select id="nt_dept">${options(state.departments, "id", "name", "", "All departments")}</select></td>
+          <td><select id="nt_cat"><option value="practical">Practical</option><option value="theory">Theory</option></select></td>
+          <td><button class="btn small primary" id="ntAdd" type="button">Add session type</button></td></tr></table>
         <button class="btn primary" id="saveSet">Save settings</button></div>`;
 
     const rowVals = (tr) => Object.fromEntries($$("[data-k]", tr).map((i) => [i.dataset.k, i.type === "checkbox" ? i.checked : i.type === "number" ? (i.value === "" ? null : Number(i.value)) : i.value.trim() || null]));
@@ -1253,8 +1272,32 @@
       try { await rpc("admin_update_staff", { p_user: tr.dataset.id, p_role: v.role, p_status: v.status, p_department_id: v.department_id ? Number(v.department_id) : null });
         toast("Saved", "success"); } catch (e) { toast(S.errMsg(e), "error"); }
     }));
+    $("#ntAdd").onclick = () => {
+      const label = $("#nt_label").value.trim();
+      if (!label) return toast("Type a label for the new session type", "warn");
+      const code = "c_" + Date.now().toString(36);
+      const tr = document.createElement("tr");
+      tr.dataset.code = code; tr.dataset.custom = "1";
+      tr.innerHTML = `<td class="small"><span class="tag open">other</span></td><td><input data-k="label" maxlength="40" value="${esc(label)}"></td>
+        <td><select data-k="department_id">${options(state.departments, "id", "name", $("#nt_dept").value, "All departments")}</select></td>
+        <td><select data-k="category"><option value="theory">Theory</option><option value="practical">Practical</option></select></td>
+        <td><input type="checkbox" data-k="active" checked></td>`;
+      $("[data-k=category]", tr).value = $("#nt_cat").value;
+      $("#newType").before(tr);
+      $("#nt_label").value = "";
+      toast(`"${label}" added – click Save settings to keep it.`, "info", 5000);
+    };
     $("#saveSet").onclick = async () => {
-      const types = $$("#tt tr[data-code]").map((tr) => ({ code: tr.dataset.code, label: $("[data-k=label]", tr).value.trim() || tr.dataset.code, category: $("[data-k=category]", tr).value }));
+      const types = $$("#tt tr[data-code]").map((tr) => {
+        const t = { code: tr.dataset.code, label: $("[data-k=label]", tr).value.trim() || tr.dataset.code, category: $("[data-k=category]", tr).value };
+        if (tr.dataset.custom === "1") {
+          const d = $("[data-k=department_id]", tr).value;
+          Object.assign(t, { custom: true, department_id: d ? Number(d) : null, active: $("[data-k=active]", tr).checked });
+        }
+        return t;
+      });
+      const labels = types.map((t) => t.label.toLowerCase() + "|" + (t.department_id || ""));
+      if (new Set(labels).size !== labels.length) return toast("Two session types have the same label for the same department.", "warn", 5000);
       const int = Math.max(5, Math.min(60, Number($("#s_int").value) || 10));
       const rows = [{ key: "institution_name", value: $("#s_inst").value.trim() }, { key: "qr_interval_sec", value: int },
         { key: "min_sessions_for_alert", value: Number($("#s_min").value) || 5 }, { key: "session_types", value: types }];
