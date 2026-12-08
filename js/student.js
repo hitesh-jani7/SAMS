@@ -199,7 +199,7 @@
       $("#ml").innerHTML = list.length ? `<div class="month-total"><b>${P}/${T}</b> classes attended in ${esc(S.monthLabel(ym))} (${pctText(pct(P, T))})</div>
         <table class="tbl small">${Object.entries(byType).map(([k, c]) => `<tr><td>${esc(k)}</td><td>${c.p}/${c.t}</td><td>${pctText(pct(c.p, c.t))}</td></tr>`).join("")}</table>
         <h3>Day-wise</h3><ul class="daylist">${list.map((x) => `<li class="${x.status}"><span class="d">${fmtDate(x.date)}<small>${esc(x.time)}</small></span>
-          <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
+          <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.group ? " · Gr " + esc(x.group) : ""}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
           <span class="s">${x.status === "present" ? "Present" : x.status === "open" ? "Open" : "Absent"}</span></li>`).join("")}</ul>`
         : `<p class="muted">No classes recorded in this month.</p>`;
     } catch (e) { $("#ml").innerHTML = `<p class="muted">${esc(S.errMsg(e))}</p>`; }
@@ -224,7 +224,7 @@
   function vProfile() {
     const me = st.me;
     $("#view").innerHTML = `<div class="card"><h3>${esc(me.name)}</h3>
-      <table class="tbl small"><tr><td>Roll no</td><td>${esc(me.roll_no)}</td></tr><tr><td>Batch</td><td>${esc(me.batch)}</td></tr>
+      <table class="tbl small"><tr><td>Roll no</td><td>${esc(me.roll_no)}</td></tr><tr><td>Batch</td><td>${esc(me.batch)}</td></tr><tr><td>Practical group</td><td>${esc(me.group || "–")}${(me.dept_groups || []).map((g) => `<br><span class="small">${esc(g.department)}: <b>${esc(g.group)}</b></span>`).join("")}</td></tr>
       <tr><td>Mobile</td><td>${esc(me.mobile || "–")}</td></tr><tr><td>Email</td><td>${esc(me.email || "–")}</td></tr>
       <tr><td>This phone</td><td>${me.device === "active" ? "✓ Registered device" : me.device === "pending" ? "Change request pending" : "Not registered"}</td></tr></table></div>
       <div class="card"><h3>Change password</h3><form id="pf"><label>Current<input type="password" name="o" required></label>

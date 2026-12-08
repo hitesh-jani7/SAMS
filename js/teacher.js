@@ -136,6 +136,7 @@
     { id: "sessions", label: "Sessions & corrections", icon: "☰", roles: ["admin", "faculty", "viewer"] },
     { id: "reports", label: "Reports", icon: "▤", roles: ["admin", "faculty", "viewer"] },
     { id: "students", label: "Students & devices", icon: "☺", roles: ["admin"] },
+    { id: "groups", label: "Practical groups", icon: "▦", roles: ["admin", "faculty"] },
     { id: "audit", label: "Audit trail", icon: "⚑", roles: ["admin", "faculty", "viewer"] },
     { id: "admin", label: "Administration", icon: "⚙", roles: ["admin"] }
   ];
@@ -158,6 +159,10 @@
     return [];
   }
   const canTake = (deptId) => takeDepts().some((d) => d.id === Number(deptId));
+  // practical groups (sub-batches)
+  const grp = (g) => (g ? String(g).trim().toUpperCase() : "");
+  const applies = (sessionGroup, studentGroup) => !grp(sessionGroup) || grp(sessionGroup) === grp(studentGroup);
+  const groupLabel = (g) => (grp(g) ? `Group ${grp(g)}` : "Whole batch");
   const canCombined = () => role() === "admin" || (role() === "viewer" && !state.me.department_id);
 
   function renderShell() {
@@ -181,7 +186,7 @@
     }));
     $("#logout").onclick = logout;
     const sl = $("#shareLink"); if (sl) sl.onclick = (e) => { e.preventDefault(); shareStudentLink(); };
-    const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, audit: viewAudit, admin: viewAdmin };
+    const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, groups: viewGroups, audit: viewAudit, admin: viewAdmin };
     (views[state.tab] || viewAttend)();
   }
 
@@ -292,6 +297,8 @@
         <label>Department${deptSelect("dept_start", null, "take")}</label>
         <label>MBBS batch${batchSelect()}</label>
         <label>Session type${typeSelect()}</label>
+        <label>Students attending<select name="group" id="grpSel"><option value="">Whole batch (all students)</option></select>
+          <span class="small muted" id="grpInfo"></span></label>
         <label>Topic (optional)<input name="topic" placeholder="e.g. Cardiac cycle"></label>
         <label>Date<input type="date" name="date" value="${S.todayISO()}" required></label>
         <button class="btn primary block big">Start & show QR code</button>
@@ -299,7 +306,7 @@
       <div class="card"><h2>Open sessions</h2>
         ${(open || []).length ? `<table class="tbl"><tr><th>Date</th><th>Class</th><th></th></tr>${open.map((s) => `<tr>
           <td>${fmtDate(s.session_date)}</td><td>${esc(deptName(s.department_id))} · ${esc(batchName(s.batch_id))}<br>
-          <span class="muted">${esc(typeLabel(s.session_type))}${s.topic ? " – " + esc(s.topic) : ""}</span></td>
+          <span class="muted">${esc(typeLabel(s.session_type))}${s.group_name ? " · Group " + esc(s.group_name) : ""}${s.topic ? " – " + esc(s.topic) : ""}</span></td>
           <td><button class="btn small" data-resume="${s.id}">Resume</button></td></tr>`).join("")}</table>`
           : `<p class="muted">No open sessions.</p>`}
         <h3>How it works</h3>
@@ -309,13 +316,27 @@
         <li>Do 1–2 <b>random checks</b>, use <b>Alternative entry</b> for students without a phone, then <b>Close</b>. Unmarked students become absent.</li></ol>
       </div></div>`;
     $$("[data-resume]").forEach((b) => (b.onclick = () => startLive(open.find((s) => s.id === b.dataset.resume))));
+    const loadGroups = async () => {
+      const sel = $("#grpSel"), info = $("#grpInfo"), b = $("#start select[name=batch]").value, dp = $("#start select[name=dept_start]").value;
+      sel.innerHTML = `<option value="">Whole batch (all students)</option>`; info.textContent = "";
+      if (!b) return;
+      try {
+        const g = await rpc("batch_groups", { p_batch_id: Number(b), p_department_id: dp ? Number(dp) : null });
+        sel.innerHTML += g.groups.map((x) => `<option value="${esc(x.group)}">Practical group ${esc(x.group)} (${x.students} students)</option>`).join("");
+        info.textContent = g.groups.length
+          ? (g.own_division ? "Using this department's own group division." : "Using the default groups.") +
+            (g.ungrouped ? ` ${g.ungrouped} student(s) have no group – they are included only in whole-batch classes.` : "")
+          : "No practical groups set for this batch yet (see 'Practical groups' in the menu).";
+      } catch (e) { /* ignore */ }
+    };
+    $("#start select[name=batch]").onchange = loadGroups; $("#start select[name=dept_start]").onchange = loadGroups; loadGroups();
     $("#start").onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
       try {
         const s = await rpc("start_session", {
           p_department_id: Number(f.get("dept_start")), p_batch_id: Number(f.get("batch")),
-          p_type: f.get("type"), p_topic: f.get("topic"), p_date: f.get("date")
+          p_type: f.get("type"), p_topic: f.get("topic"), p_date: f.get("date"), p_group: f.get("group") || null
         });
         startLive(s);
       } catch (er) { toast(S.errMsg(er), "error"); }
@@ -357,7 +378,7 @@
     main.innerHTML = `<div class="live">
       <div class="live-head">
         <div><h1>${esc(deptName(s.department_id))} · ${esc(typeLabel(s.session_type))}</h1>
-          <div class="muted">${esc(batchName(s.batch_id))} · ${fmtDate(s.session_date)}${s.topic ? " · " + esc(s.topic) : ""}</div></div>
+          <div class="muted">${esc(batchName(s.batch_id))}${s.group_name ? ` · <b class="tag open">Group ${esc(s.group_name)}</b>` : ""} · ${fmtDate(s.session_date)}${s.topic ? " · " + esc(s.topic) : ""}</div></div>
         <div class="count"><b id="cPresent">0</b><span>present of <b id="cTotal">–</b></span></div>
       </div>
       <div class="live-body">
@@ -503,19 +524,19 @@
 
   // ================================================================ exports
   function sessionTitle(s) {
-    return `${deptName(s.department_id)} - ${batchName(s.batch_id)} - ${typeLabel(s.session_type)} - ${s.session_date}`;
+    return `${deptName(s.department_id)} - ${batchName(s.batch_id)}${s.group_name ? " - Group " + s.group_name : ""} - ${typeLabel(s.session_type)} - ${s.session_date}`;
   }
   async function exportSession(s) {
     const r = await rpc("session_roster", { p_session: s.id });
     const rows = r.students.map((x) => ({
-      "Roll No": x.roll_no, "Name": x.full_name, "Status": x.status ? x.status.toUpperCase() : "ABSENT",
+      "Roll No": x.roll_no, "Name": x.full_name, "Group": x.group || "", "Status": x.status ? x.status.toUpperCase() : "ABSENT",
       "Method": x.method === "auto_absent" ? "" : (x.method || ""), "Time": x.marked_at && x.status === "present" ? fmtDateTime(x.marked_at) : "", "Note": x.note || ""
     }));
     const head = [[state.settings.institution_name || ""], [sessionTitle(s) + (s.topic ? " - " + s.topic : "")],
       [`Present: ${rows.filter((x) => x.Status === "PRESENT").length} / ${rows.length}`], []];
     const ws = XLSX.utils.aoa_to_sheet(head);
     XLSX.utils.sheet_add_json(ws, rows, { origin: "A5" });
-    ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 40 }];
+    ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 40 }];
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Attendance");
     XLSX.writeFile(wb, S.safeName("SAMS " + sessionTitle(s)) + ".xlsx");
   }
@@ -525,10 +546,11 @@
     const types = (sum.types || state.types).filter((t) => (sum.totals || {})[t.code] > 0);
     const d = sum.department;
     const rows = sum.students.map((st) => {
-      const r = { id: st.id, roll_no: st.roll_no, full_name: st.full_name, mobile: st.mobile, cells: {}, cat: {} };
+      const r = { id: st.id, roll_no: st.roll_no, full_name: st.full_name, mobile: st.mobile, group: grp(st.group), cells: {}, cat: {} };
       let tp = 0, tt = 0, pp = 0, pt = 0;
       types.forEach((t) => {
-        const P = st.present[t.code] || 0, T = sum.totals[t.code] || 0;
+        // T = classes held FOR THIS STUDENT (whole batch + own practical group)
+        const P = st.present[t.code] || 0, T = st.totals ? (st.totals[t.code] || 0) : (sum.totals[t.code] || 0);
         r.cells[t.code] = { P, T, pct: pct(P, T) };
         if (t.category === "practical") { pp += P; pt += T; } else { tp += P; tt += T; }
       });
@@ -539,8 +561,11 @@
       r.short = r.shortTheory || r.shortPractical;
       return r;
     });
-    return { types, rows, dept: d, batch: sum.batch };
+    const groups = [...new Set(rows.map((r) => r.group).filter(Boolean))].sort();
+    return { types, rows, dept: d, batch: sum.batch, groups };
   }
+  // same report limited to one practical group
+  function forGroup(B, g) { return g ? { ...B, rows: B.rows.filter((r) => r.group === g), group: g } : B; }
 
   // Excel sheet names: max 31 chars, no []:*?/\
   const sheetName = (t) => t.replace(/[\[\]:*?/\\]/g, " ").slice(0, 31);
@@ -548,33 +573,39 @@
   function exportSummaryExcel(B, reg, periodText) {
     const wb = XLSX.utils.book_new();
     addSummarySheets(wb, B, reg, periodText, "");
-    XLSX.writeFile(wb, S.safeName(`SAMS ${B.dept.name} ${B.batch} ${periodText}`) + ".xlsx");
+    XLSX.writeFile(wb, S.safeName(`SAMS ${B.dept.name} ${B.batch}${B.group ? " Group " + B.group : ""} ${periodText}`) + ".xlsx");
   }
 
   function addSummarySheets(wb, B, reg, periodText, prefix) {
-    const header = ["Roll No", "Name"];
+    const gTxt = B.group ? ` - Group ${B.group}` : "";
+    const header = ["Roll No", "Name", "Group"];
     B.types.forEach((t) => header.push(`${t.label} (P/T)`, `${t.label} %`));
-    header.push(`Theory group % (req ${B.dept.theory_threshold}%)`, `Practical group % (req ${B.dept.practical_threshold}%)`, "Status");
-    const aoa = [[state.settings.institution_name || ""], [`Attendance summary - ${B.dept.name} - ${B.batch}`], [`Period: ${periodText}`], [], header];
+    header.push(`Theory total % (req ${B.dept.theory_threshold}%)`, `Practical total % (req ${B.dept.practical_threshold}%)`, "Status");
+    const aoa = [[state.settings.institution_name || ""], [`Attendance summary - ${B.dept.name} - ${B.batch}${gTxt}`], [`Period: ${periodText}`],
+      ["P/T = classes attended / classes held for that student (whole-batch classes + classes of the student's own practical group)"], header];
     B.rows.forEach((r) => {
-      const line = [r.roll_no, r.full_name];
+      const line = [r.roll_no, r.full_name, r.group || ""];
       B.types.forEach((t) => line.push(`${r.cells[t.code].P}/${r.cells[t.code].T}`, r.cells[t.code].pct));
       line.push(r.cat.theory.pct ?? "-", r.cat.practical.pct ?? "-",
         r.short ? "SHORTAGE" + (r.shortTheory ? " (Theory)" : "") + (r.shortPractical ? " (Practical)" : "") : "Eligible");
       aoa.push(line);
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, ...B.types.flatMap(() => [{ wch: 13 }, { wch: 10 }]), { wch: 16 }, { wch: 18 }, { wch: 24 }];
+    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 7 }, ...B.types.flatMap(() => [{ wch: 13 }, { wch: 10 }]), { wch: 16 }, { wch: 18 }, { wch: 24 }];
     XLSX.utils.book_append_sheet(wb, ws, sheetName(prefix ? `${prefix} Summary` : "Summary"));
 
-    if (reg && reg.sessions.length) {
-      const h1 = ["Roll No", "Name", ...reg.sessions.map((s) => `${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${typeLabel(s.type)}${s.time ? " " + s.time : ""}`)];
-      const raoa = [[`Day-wise register - ${B.dept.name} - ${B.batch} - ${periodText}`], ["P = present, A = absent, * = manual/alternative entry"], [], h1];
-      reg.students.forEach((st) => raoa.push([st.roll_no, st.full_name, ...reg.sessions.map((s) => st.marks[s.id] || (s.status === "open" ? "open" : "-"))]));
+    const sessions = reg ? reg.sessions.filter((s) => !B.group || applies(s.group, B.group)) : [];
+    if (sessions.length) {
+      const ids = new Set(B.rows.map((r) => r.id));
+      const h1 = ["Roll No", "Name", "Group", ...sessions.map((s) => `${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${typeLabel(s.type)}${grp(s.group) ? " Gr-" + grp(s.group) : ""}${s.time ? " " + s.time : ""}`)];
+      const raoa = [[`Day-wise register - ${B.dept.name} - ${B.batch}${gTxt} - ${periodText}`],
+        ["P = present, A = absent, * = manual/alternative entry, NA = class of another practical group (not counted)"], [], h1];
+      reg.students.filter((st) => ids.has(st.id)).forEach((st) => raoa.push([st.roll_no, st.full_name, grp(st.group),
+        ...sessions.map((s) => st.marks[s.id] || (!applies(s.group, st.group) ? "NA" : s.status === "open" ? "open" : "-"))]));
       const rs = XLSX.utils.aoa_to_sheet(raoa);
-      rs["!cols"] = [{ wch: 12 }, { wch: 28 }, ...reg.sessions.map(() => ({ wch: 9 }))];
+      rs["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 7 }, ...sessions.map(() => ({ wch: 10 }))];
       XLSX.utils.book_append_sheet(wb, rs, sheetName(prefix ? `${prefix} Register` : "Register"));
-      const list = [["Date", "Time", "Type", "Topic", "Faculty", "Status"], ...reg.sessions.map((s) => [s.date, s.time, typeLabel(s.type), s.topic || "", s.faculty || "", s.status])];
+      const list = [["Date", "Time", "Type", "Students", "Topic", "Faculty", "Status"], ...sessions.map((s) => [s.date, s.time, typeLabel(s.type), groupLabel(s.group), s.topic || "", s.faculty || "", s.status])];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(list), sheetName(prefix ? `${prefix} Sessions` : "Sessions"));
     }
   }
@@ -584,7 +615,7 @@
     const depts = list.map(buildSummary);
     const map = new Map();
     depts.forEach((B) => B.rows.forEach((r) => {
-      if (!map.has(r.id)) map.set(r.id, { id: r.id, roll_no: r.roll_no, full_name: r.full_name, d: {}, shortages: [] });
+      if (!map.has(r.id)) map.set(r.id, { id: r.id, roll_no: r.roll_no, full_name: r.full_name, group: r.group, d: {}, shortages: [] });
       const o = map.get(r.id);
       o.d[B.dept.id] = r;
       if (r.shortTheory) o.shortages.push(`${B.dept.name} (Theory)`);
@@ -610,10 +641,10 @@
           <input id="q" placeholder="Search" style="width:140px">
           <button class="btn small" id="cxls">⬇ Excel (all departments)</button><button class="btn small" id="cpdf">⬇ PDF overview</button></div>
         <div class="scroll"><table class="tbl rep" id="rt">
-          <tr><th rowspan="2">Roll</th><th rowspan="2">Name</th>${C.depts.map((B) => `<th colspan="2" class="center">${esc(B.dept.name)}</th>`).join("")}<th rowspan="2">Status</th></tr>
+          <tr><th rowspan="2">Roll</th><th rowspan="2">Name</th><th rowspan="2">Group</th>${C.depts.map((B) => `<th colspan="2" class="center">${esc(B.dept.name)}</th>`).join("")}<th rowspan="2">Status</th></tr>
           <tr>${C.depts.map((B) => `<th>Theory %<br><span class="muted">req ${B.dept.theory_threshold}</span></th><th>Practical %<br><span class="muted">req ${B.dept.practical_threshold}</span></th>`).join("")}</tr>
           ${C.rows.map((r) => `<tr data-short="${r.shortages.length ? 1 : 0}" data-q="${esc((r.roll_no + " " + r.full_name).toLowerCase())}">
-            <td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td>
+            <td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${esc(r.group || "–")}</td>
             ${C.depts.map((B) => { const x = r.d[B.dept.id]; return x
               ? `<td class="pct ${cls(x.cat.theory.pct, B.dept.theory_threshold)}">${pctText(x.cat.theory.pct)}</td><td class="pct ${cls(x.cat.practical.pct, B.dept.practical_threshold)}">${pctText(x.cat.practical.pct)}</td>`
               : "<td>–</td><td>–</td>"; }).join("")}
@@ -633,22 +664,22 @@
 
   async function exportCombinedExcel(C, P) {
     const wb = XLSX.utils.book_new();
-    const h1 = ["Roll No", "Name"], h0 = ["", ""];
+    const h1 = ["Roll No", "Name", "Group"], h0 = ["", "", ""];
     C.depts.forEach((B) => { h0.push(B.dept.name, ""); h1.push(`Theory % (req ${B.dept.theory_threshold})`, `Practical % (req ${B.dept.practical_threshold})`); });
     h0.push(""); h1.push("Status");
     const aoa = [[state.settings.institution_name || ""], [`Attendance overview - all departments - ${P.batchName}`], [`Period: ${P.periodText}`], [], h0, h1];
     C.rows.forEach((r) => {
-      const line = [r.roll_no, r.full_name];
+      const line = [r.roll_no, r.full_name, r.group || ""];
       C.depts.forEach((B) => { const x = r.d[B.dept.id]; line.push(x ? x.cat.theory.pct ?? "-" : "-", x ? x.cat.practical.pct ?? "-" : "-"); });
       line.push(r.shortages.length ? "SHORTAGE: " + r.shortages.join(", ") : "Eligible");
       aoa.push(line);
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, ...C.depts.flatMap(() => [{ wch: 16 }, { wch: 18 }]), { wch: 50 }];
-    ws["!merges"] = C.depts.map((B, i) => ({ s: { r: 4, c: 2 + 2 * i }, e: { r: 4, c: 3 + 2 * i } }));
+    ws["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 7 }, ...C.depts.flatMap(() => [{ wch: 16 }, { wch: 18 }]), { wch: 50 }];
+    ws["!merges"] = C.depts.map((B, i) => ({ s: { r: 4, c: 3 + 2 * i }, e: { r: 4, c: 4 + 2 * i } }));
     XLSX.utils.book_append_sheet(wb, ws, "Overview");
     for (const B of C.depts) {
-      const reg = await rpc("attendance_register", { p_department_id: B.dept.id, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+      const reg = await rpc("attendance_register", { p_department_id: B.dept.id, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || "2999-12-31" });
       addSummarySheets(wb, B, reg, P.periodText, B.dept.code || B.dept.name.slice(0, 12));
     }
     XLSX.writeFile(wb, S.safeName(`SAMS All departments ${P.batchName} ${P.periodText}`) + ".xlsx");
@@ -660,8 +691,8 @@
     doc.setFontSize(14); doc.text(state.settings.institution_name || "Smart Attendance Management System", 14, 14);
     doc.setFontSize(11); doc.text(`Attendance overview - all departments - ${P.batchName}`, 14, 21);
     doc.setFontSize(9); doc.text(`Period: ${P.periodText}   |   Generated: ${new Date().toLocaleString("en-IN")}`, 14, 27);
-    const head = [["Roll No", "Name", ...C.depts.flatMap((B) => [`${B.dept.name} T% (${B.dept.theory_threshold})`, `${B.dept.name} P% (${B.dept.practical_threshold})`]), "Status"]];
-    const body = C.rows.map((r) => [r.roll_no, r.full_name, ...C.depts.flatMap((B) => { const x = r.d[B.dept.id];
+    const head = [["Roll No", "Name", "Group", ...C.depts.flatMap((B) => [`${B.dept.name} T% (${B.dept.theory_threshold})`, `${B.dept.name} P% (${B.dept.practical_threshold})`]), "Status"]];
+    const body = C.rows.map((r) => [r.roll_no, r.full_name, r.group || "", ...C.depts.flatMap((B) => { const x = r.d[B.dept.id];
       return [x ? pctText(x.cat.theory.pct) : "–", x ? pctText(x.cat.practical.pct) : "–"]; }),
       r.shortages.length ? "SHORTAGE: " + r.shortages.join(", ") : "Eligible"]);
     doc.autoTable({ head, body, startY: 31, styles: { fontSize: 7.5, cellPadding: 1.3 }, headStyles: { fillColor: [30, 58, 95] },
@@ -676,12 +707,12 @@
     const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
     doc.setFontSize(14); doc.text(state.settings.institution_name || "Smart Attendance Management System", 14, 14);
     doc.setFontSize(11);
-    doc.text(`Attendance ${onlyShort ? "shortage list" : "summary"} - ${B.dept.name} - ${B.batch}`, 14, 21);
+    doc.text(`Attendance ${onlyShort ? "shortage list" : "summary"} - ${B.dept.name} - ${B.batch}${B.group ? " - Group " + B.group : ""}`, 14, 21);
     doc.setFontSize(9);
     doc.text(`Period: ${periodText}   |   Required: Theory ${B.dept.theory_threshold}%, Practical ${B.dept.practical_threshold}%   |   Generated: ${new Date().toLocaleString("en-IN")}`, 14, 27);
-    const head = [["Roll No", "Name", ...B.types.map((t) => t.label), "Theory %", "Practical %", "Status"]];
+    const head = [["Roll No", "Name", "Group", ...B.types.map((t) => t.label), "Theory %", "Practical %", "Status"]];
     const rows = B.rows.filter((r) => !onlyShort || r.short);
-    const body = rows.map((r) => [r.roll_no, r.full_name, ...B.types.map((t) => `${r.cells[t.code].P}/${r.cells[t.code].T}`),
+    const body = rows.map((r) => [r.roll_no, r.full_name, r.group || "", ...B.types.map((t) => `${r.cells[t.code].P}/${r.cells[t.code].T}`),
       pctText(r.cat.theory.pct), pctText(r.cat.practical.pct), r.short ? "SHORTAGE" : "Eligible"]);
     doc.autoTable({
       head, body, startY: 31, styles: { fontSize: 8, cellPadding: 1.5 }, headStyles: { fillColor: [30, 58, 95] },
@@ -689,7 +720,7 @@
     });
     const y = doc.lastAutoTable.finalY + 14;
     doc.setFontSize(9); doc.text("Signature of Faculty / HOD: ____________________", 14, Math.min(y, 195));
-    doc.save(S.safeName(`SAMS ${onlyShort ? "Shortage" : "Summary"} ${B.dept.name} ${B.batch} ${periodText}`) + ".pdf");
+    doc.save(S.safeName(`SAMS ${onlyShort ? "Shortage" : "Summary"} ${B.dept.name} ${B.batch}${B.group ? " Group " + B.group : ""} ${periodText}`) + ".pdf");
   }
 
   // ================================================================ SESSIONS & CORRECTIONS
@@ -711,9 +742,9 @@
         .gte("session_date", f.get("from")).lte("session_date", f.get("to"))
         .order("session_date", { ascending: false }).order("start_time", { ascending: false });
       if (error) return toast(S.errMsg(error), "error");
-      $("#list").innerHTML = data.length ? `<table class="tbl"><tr><th>Date</th><th>Time</th><th>Type</th><th>Topic</th><th>Faculty</th><th>Status</th><th></th></tr>
+      $("#list").innerHTML = data.length ? `<table class="tbl"><tr><th>Date</th><th>Time</th><th>Type</th><th>Students</th><th>Topic</th><th>Faculty</th><th>Status</th><th></th></tr>
         ${data.map((s) => `<tr><td>${fmtDate(s.session_date)}</td><td>${esc((s.start_time || "").slice(0, 5))}</td><td>${esc(typeLabel(s.session_type))}</td>
-        <td>${esc(s.topic || "")}</td><td>${esc(s.faculty_name || "")}</td><td><span class="tag ${s.status}">${s.status}</span></td>
+        <td>${esc(groupLabel(s.group_name))}</td><td>${esc(s.topic || "")}</td><td>${esc(s.faculty_name || "")}</td><td><span class="tag ${s.status}">${s.status}</span></td>
         <td class="nowrap"><button class="btn small" data-open="${s.id}">${canTake(s.department_id) ? "Roster / correct" : "View roster"}</button>
         <button class="btn small ghost" data-xls="${s.id}">Excel</button></td></tr>`).join("")}</table>`
         : `<p class="muted">No sessions in this period.</p>`;
@@ -741,7 +772,7 @@
       return r;
     };
     const m = modal({
-      title: `${deptName(s.department_id)} · ${typeLabel(s.session_type)} · ${fmtDate(s.session_date)}`,
+      title: `${deptName(s.department_id)} · ${typeLabel(s.session_type)}${s.group_name ? " · Group " + s.group_name : ""} · ${fmtDate(s.session_date)}`,
       body: `<p class="muted">Loading…</p>`, wide: true,
       actions: [
         ...(editable && s.status === "open" ? [{ label: "Close attendance", kind: "danger", onClick: async (c) => { const r = await rpc("close_session", { p_session: s.id }); s.status = "closed"; toast(`Closed: ${r.present} present`, "success"); draw(m); } }] : []),
@@ -811,43 +842,48 @@
     };
   }
 
-  function renderReport(B, P) {
+  function renderReport(Ball, P, g = "") {
+    const B = forGroup(Ball, g);
     const short = B.rows.filter((r) => r.short);
-    const sessions = B.types.reduce((a, t) => a + (B.rows[0] ? B.rows[0].cells[t.code].T : 0), 0);
+    const sessions = Math.max(0, ...B.rows.map((r) => B.types.reduce((a, t) => a + r.cells[t.code].T, 0)));
     const cls = (v, thr) => (v === null ? "" : v < thr ? "bad" : v < thr + 5 ? "warn" : "good");
     $("#rep").innerHTML = `
       <div class="stats">
         <div class="stat"><b>${B.rows.length}</b><span>students</span></div>
-        <div class="stat"><b>${sessions}</b><span>sessions held</span></div>
+        <div class="stat"><b>${sessions}</b><span>classes held${g ? " for Group " + esc(g) : " (max per student)"}</span></div>
         <div class="stat ${short.length ? "bad" : "good"}"><b>${short.length}</b><span>with shortage</span></div>
         <div class="stat"><b>${B.dept.theory_threshold}% / ${B.dept.practical_threshold}%</b><span>theory / practical required</span></div>
       </div>
       <div class="card">
-        <div class="toolbar"><b>${esc(B.dept.name)} · ${esc(B.batch)} · ${esc(P.periodText)}</b>
+        <div class="toolbar"><b>${esc(B.dept.name)} · ${esc(B.batch)}${g ? " · Group " + esc(g) : ""} · ${esc(P.periodText)}</b>
           <span class="grow"></span>
+          ${Ball.groups.length ? `<label>Practical group <select id="gsel"><option value="">All students</option>${Ball.groups.map((x) =>
+            `<option value="${esc(x)}" ${x === g ? "selected" : ""}>Group ${esc(x)}</option>`).join("")}</select></label>` : ""}
           <label class="check"><input type="checkbox" id="onlyShort"> Shortage only</label>
           <input id="q" placeholder="Search" style="width:140px">
           <button class="btn small" id="xls">⬇ Excel</button><button class="btn small" id="pdf">⬇ PDF</button>
           <button class="btn small" id="pdfS">⬇ Shortage PDF</button>${canTake(B.dept.id) ? `<button class="btn small" id="alert">🔔 Send shortage alerts</button>` : ""}</div>
-        <div class="scroll"><table class="tbl rep" id="rt"><tr><th>Roll</th><th>Name</th>${B.types.map((t) => `<th>${esc(t.label)}</th>`).join("")}
+        <div class="scroll"><table class="tbl rep" id="rt"><tr><th>Roll</th><th>Name</th>${Ball.groups.length ? "<th>Group</th>" : ""}${B.types.map((t) => `<th>${esc(t.label)}</th>`).join("")}
           <th>Theory %</th><th>Practical %</th><th>Status</th></tr>
         ${B.rows.map((r) => `<tr data-short="${r.short ? 1 : 0}" data-q="${esc((r.roll_no + " " + r.full_name).toLowerCase())}">
-          <td>${esc(r.roll_no)}</td><td><a href="#" data-stu="${r.id}">${esc(r.full_name)}</a></td>
+          <td>${esc(r.roll_no)}</td><td><a href="#" data-stu="${r.id}">${esc(r.full_name)}</a></td>${Ball.groups.length ? `<td>${esc(r.group || "–")}</td>` : ""}
           ${B.types.map((t) => { const c = r.cells[t.code]; return `<td class="nowrap">${c.P}/${c.T} <span class="muted small">${pctText(c.pct)}</span></td>`; }).join("")}
           <td class="pct ${cls(r.cat.theory.pct, B.dept.theory_threshold)}">${pctText(r.cat.theory.pct)}</td>
           <td class="pct ${cls(r.cat.practical.pct, B.dept.practical_threshold)}">${pctText(r.cat.practical.pct)}</td>
           <td>${r.short ? `<span class="tag absent">Shortage</span>` : `<span class="tag present">Eligible</span>`}</td></tr>`).join("")}</table></div>
-        <p class="small muted">Theory group = ${esc(B.types.filter((t) => t.category !== "practical").map((t) => t.label).join(", ") || "–")};
-          Practical group = ${esc(B.types.filter((t) => t.category === "practical").map((t) => t.label).join(", ") || "–")}. Change grouping in Administration.</p>
+        <p class="small muted">P/T = attended / held <b>for that student</b> (whole-batch classes + classes of the student's own practical group).
+          Theory % includes ${esc(B.types.filter((t) => t.category !== "practical").map((t) => t.label).join(", ") || "–")};
+          Practical % includes ${esc(B.types.filter((t) => t.category === "practical").map((t) => t.label).join(", ") || "–")} (change in Administration).</p>
       </div>`;
     const filter = () => {
       const only = $("#onlyShort").checked, q = $("#q").value.toLowerCase();
       $$("#rt tr[data-q]").forEach((tr) => (tr.style.display = (!only || tr.dataset.short === "1") && tr.dataset.q.includes(q) ? "" : "none"));
     };
     $("#onlyShort").onchange = filter; $("#q").oninput = filter;
+    if ($("#gsel")) $("#gsel").onchange = (e) => renderReport(Ball, P, e.target.value);
     $("#xls").onclick = async () => {
       try {
-        const reg = await rpc("attendance_register", { p_department_id: P.dept, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+        const reg = await rpc("attendance_register", { p_department_id: P.dept, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || "2999-12-31" });
         exportSummaryExcel(B, reg, P.periodText);
       } catch (e) { toast(S.errMsg(e), "error"); }
     };
@@ -858,21 +894,21 @@
         toast(n ? `${n} shortage notifications sent (based on cumulative attendance).` : "No new alerts (each student is alerted at most once a week).", "success", 6000);
       } catch (e) { toast(S.errMsg(e), "error"); }
     };
-    $$("[data-stu]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); studentDetail(B, B.rows.find((r) => r.id === Number(a.dataset.stu)), P); }));
+    $$("[data-stu]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); studentDetail(B, B.rows.find((r) => r.id === Number(a.dataset.stu)), P).catch((er) => toast(S.errMsg(er), "error")); }));
   }
 
   async function studentDetail(B, r, P) {
-    const reg = await rpc("attendance_register", { p_department_id: P.dept, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || S.todayISO() });
+    const reg = await rpc("attendance_register", { p_department_id: P.dept, p_batch_id: P.batch, p_from: P.from || "2000-01-01", p_to: P.to || "2999-12-31" });
     const me = reg.students.find((x) => x.id === r.id) || { marks: {} };
     modal({
       title: `${r.roll_no} · ${r.full_name}`, wide: true,
-      body: `<p class="muted">${esc(B.dept.name)} · ${esc(B.batch)} · ${esc(P.periodText)}${r.mobile ? " · 📞 " + esc(r.mobile) : ""}</p>
+      body: `<p class="muted">${esc(B.dept.name)} · ${esc(B.batch)}${r.group ? " · Practical group " + esc(r.group) : ""} · ${esc(P.periodText)}${r.mobile ? " · 📞 " + esc(r.mobile) : ""}</p>
         <table class="tbl"><tr><th>Type</th><th>Present</th><th>Held</th><th>%</th></tr>
         ${B.types.map((t) => `<tr><td>${esc(t.label)}</td><td>${r.cells[t.code].P}</td><td>${r.cells[t.code].T}</td><td>${pctText(r.cells[t.code].pct)}</td></tr>`).join("")}
-        <tr class="b"><td>Theory group</td><td>${r.cat.theory.P}</td><td>${r.cat.theory.T}</td><td>${pctText(r.cat.theory.pct)}</td></tr>
-        <tr class="b"><td>Practical group</td><td>${r.cat.practical.P}</td><td>${r.cat.practical.T}</td><td>${pctText(r.cat.practical.pct)}</td></tr></table>
-        <h3>Day-wise</h3><div class="scroll" style="max-height:300px"><table class="tbl"><tr><th>Date</th><th>Type</th><th>Topic</th><th>Status</th></tr>
-        ${reg.sessions.slice().reverse().map((s) => { const v = me.marks[s.id] || "-"; return `<tr><td>${fmtDate(s.date)}</td><td>${esc(typeLabel(s.type))}</td><td>${esc(s.topic || "")}</td>
+        <tr class="b"><td>Theory (total)</td><td>${r.cat.theory.P}</td><td>${r.cat.theory.T}</td><td>${pctText(r.cat.theory.pct)}</td></tr>
+        <tr class="b"><td>Practical (total)</td><td>${r.cat.practical.P}</td><td>${r.cat.practical.T}</td><td>${pctText(r.cat.practical.pct)}</td></tr></table>
+        <h3>Day-wise</h3><div class="scroll" style="max-height:300px"><table class="tbl"><tr><th>Date</th><th>Type</th><th>Students</th><th>Topic</th><th>Status</th></tr>
+        ${reg.sessions.filter((s) => applies(s.group, r.group) || me.marks[s.id]).reverse().map((s) => { const v = me.marks[s.id] || "-"; return `<tr><td>${fmtDate(s.date)}</td><td>${esc(typeLabel(s.type))}</td><td>${esc(groupLabel(s.group))}</td><td>${esc(s.topic || "")}</td>
           <td><span class="tag ${v.startsWith("P") ? "present" : v.startsWith("A") ? "absent" : ""}">${v.startsWith("P") ? "Present" : v.startsWith("A") ? "Absent" : s.status}</span>${v.endsWith("*") ? " *" : ""}</td></tr>`; }).join("")}</table></div>`
     });
   }
@@ -903,8 +939,10 @@
     bsel.onchange = load;
     $("#q").oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#stuList tr[data-q]").forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
     $("#tpl").onclick = () => {
-      const ws = XLSX.utils.aoa_to_sheet([["Roll No", "Name", "Mobile", "Email"], ["25001", "Example Student", "9876543210", "student@example.com"]]);
-      ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 28 }];
+      const ws = XLSX.utils.aoa_to_sheet([["Roll No", "Name", "Mobile", "Email", "Group"],
+        ["25001", "Example Student", "9876543210", "student@example.com", "A"],
+        ["25002", "Second Student", "9876500000", "", "B"]]);
+      ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 28 }, { wch: 8 }];
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Students"); XLSX.writeFile(wb, "SAMS_student_import_template.xlsx");
     };
     $("#imp").onchange = (e) => importStudents(e.target.files[0], Number(bsel.value)).finally(() => { e.target.value = ""; load(); });
@@ -915,10 +953,13 @@
   async function loadStudents(batch) {
     const list = await rpc("students_overview", { p_batch_id: batch }).catch((e) => { toast(S.errMsg(e), "error"); return []; });
     const reg = list.filter((s) => s.registered).length;
-    $("#stuList").innerHTML = `<p class="small">${list.length} students · ${reg} registered · ${list.length - reg} not yet registered</p>
-      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Phone</th><th>Status</th><th></th></tr>
+    const gc = {}; list.forEach((x) => { if (x.status === "active") { const k = x.group || "none"; gc[k] = (gc[k] || 0) + 1; } });
+    $("#stuList").innerHTML = `<p class="small">${list.length} students · ${reg} registered · ${list.length - reg} not yet registered ·
+      Practical groups: ${Object.keys(gc).length ? Object.entries(gc).sort().map(([k, n]) => `${k === "none" ? "<b>no group</b>" : "Group " + esc(k)}: ${n}`).join(", ") : "–"}
+      <span class="muted">(set groups with the "Group" column in Import Excel, or with Edit)</span></p>
+      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Default group</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Phone</th><th>Status</th><th></th></tr>
       ${list.map((s) => `<tr data-q="${esc((s.roll_no + " " + s.full_name + " " + (s.mobile || "")).toLowerCase())}" class="${s.status !== "active" ? "dim" : ""}">
-        <td>${esc(s.roll_no)}</td><td>${esc(s.full_name)}</td><td>${esc(s.mobile || "")}</td><td class="small">${esc(s.email || "")}</td>
+        <td>${esc(s.roll_no)}</td><td>${esc(s.full_name)}</td><td><b>${esc(s.group || "–")}</b></td><td>${esc(s.mobile || "")}</td><td class="small">${esc(s.email || "")}</td>
         <td>${s.registered ? "✓" : `<span class="muted">no</span>`}</td>
         <td class="small">${esc(s.device || "")}${s.pending_device ? ` <span class="tag warn">change requested</span>` : ""}</td>
         <td>${esc(s.status)}</td>
@@ -940,12 +981,12 @@
     const wb = XLSX.read(await file.arrayBuffer());
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
     const pick = (r, keys) => { for (const k of Object.keys(r)) if (keys.some((x) => k.toLowerCase().replace(/[^a-z]/g, "").includes(x))) return String(r[k]).trim(); return ""; };
-    const data = rows.map((r) => ({ roll_no: pick(r, ["roll", "regno", "enrol"]), full_name: pick(r, ["name"]), mobile: pick(r, ["mobile", "phone", "contact"]), email: pick(r, ["email", "mail"]) }))
+    const data = rows.map((r) => ({ roll_no: pick(r, ["roll", "regno", "enrol"]), full_name: pick(r, ["name"]), mobile: pick(r, ["mobile", "phone", "contact"]), email: pick(r, ["email", "mail"]), group: pick(r, ["group", "practicalbatch", "subbatch"]).toUpperCase() }))
       .filter((r) => r.roll_no && r.full_name);
     if (!data.length) return toast("No rows found. Columns needed: Roll No, Name, Mobile, Email.", "error", 6000);
     return new Promise((resolve) => modal({
       title: `Import ${data.length} students into ${batchName(batch)}?`,
-      body: `<p class="small">First rows:</p><table class="tbl">${data.slice(0, 5).map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${esc(r.mobile)}</td><td>${esc(r.email)}</td></tr>`).join("")}</table>
+      body: `<p class="small">First rows:</p><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Mobile</th><th>Email</th><th>Group</th></tr>${data.slice(0, 5).map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${esc(r.mobile)}</td><td>${esc(r.email)}</td><td>${esc(r.group)}</td></tr>`).join("")}</table>
         <p class="small">Existing roll numbers are updated; new ones are added. Each student needs a mobile <i>or</i> email to register.</p>`,
       actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => { c(); resolve(); } },
         { label: "Import", kind: "primary", onClick: async (c) => {
@@ -961,9 +1002,11 @@
         <label>Name<input id="e_name" value="${esc(s ? s.full_name : "")}"></label>
         <label>Mobile<input id="e_mob" value="${esc(s ? s.mobile || "" : "")}"></label>
         <label>Email<input id="e_mail" value="${esc(s ? s.email || "" : "")}"></label>
+        <label>Default practical group (e.g. A, B, C – departments may use their own division)<input id="e_grp" value="${esc(s ? s.group || "" : "")}" maxlength="10"></label>
         ${s ? `<label>Status<select id="e_st"><option value="active" ${s.status === "active" ? "selected" : ""}>Active</option><option value="inactive" ${s.status !== "active" ? "selected" : ""}>Inactive (left / transferred)</option></select></label>` : ""}`,
       actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Save", kind: "primary", onClick: async (c, el) => {
-        const rec = { full_name: $("#e_name", el).value.trim(), mobile: $("#e_mob", el).value.trim() || null, email: ($("#e_mail", el).value.trim().toLowerCase()) || null };
+        const rec = { full_name: $("#e_name", el).value.trim(), mobile: $("#e_mob", el).value.trim() || null, email: ($("#e_mail", el).value.trim().toLowerCase()) || null,
+          practical_group: $("#e_grp", el).value.trim().toUpperCase() || null };
         if (!rec.full_name) return toast("Name is required", "warn");
         let res;
         if (s) res = await sb.from("students").update({ ...rec, status: $("#e_st", el).value }).eq("id", s.id);
@@ -974,6 +1017,116 @@
     });
   }
 
+
+  // ================================================================ PRACTICAL GROUPS
+  async function viewGroups() {
+    const main = $("#main");
+    if (needMasters(main)) return;
+    const depts = takeDepts();
+    main.innerHTML = `<h1>Practical groups</h1>
+      <p class="muted">The administrator sets the <b>default groups</b> for each MBBS batch. A department may use the default groups
+        or make <b>its own division</b> – it then applies only to that department's classes and percentages. Every change is recorded.</p>
+      <form class="filters card" id="gflt">
+        <label>Division for<select name="dept">${isAdminRole() ? `<option value="DEFAULT">Default groups (all departments)</option>` : ""}${options(depts, "id", "name", isAdminRole() ? "" : state.me.department_id)}</select></label>
+        <label>Batch${batchSelect()}</label><button class="btn primary">Show</button></form>
+      <div id="gbox"></div>`;
+    $("#gflt").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); loadGroupEditor(f.get("dept"), Number(f.get("batch"))); };
+    $("#gflt").requestSubmit();
+  }
+
+  async function loadGroupEditor(deptVal, batch) {
+    const box = $("#gbox");
+    const isDefault = deptVal === "DEFAULT";
+    const dept = isDefault ? null : Number(deptVal);
+    box.innerHTML = `<div class="card"><p class="muted">Loading…</p></div>`;
+    let list;
+    try {
+      if (isDefault) {
+        list = (await rpc("students_overview", { p_batch_id: batch })).filter((x) => x.status === "active")
+          .map((x) => ({ id: x.id, roll_no: x.roll_no, full_name: x.full_name, default_group: grp(x.group), dept_group: grp(x.group), group: grp(x.group) }));
+      } else {
+        list = await rpc("dept_group_list", { p_department_id: dept, p_batch_id: batch });
+      }
+    } catch (e) { box.innerHTML = ""; return toast(S.errMsg(e), "error"); }
+    const own = !isDefault && list.some((x) => x.dept_group);
+    const title = isDefault ? `Default groups · ${batchName(batch)}` : `${deptName(dept)} · ${batchName(batch)}`;
+    const counts = () => {
+      const c = {}; $$("#gt input[data-id]").forEach((i) => { const v = grp(i.value) || grp(i.placeholder) || "–"; c[v] = (c[v] || 0) + 1; });
+      return Object.entries(c).sort().map(([k, n]) => `${k === "–" ? "<b>no group</b>" : "Group " + esc(k)}: ${n}`).join(" · ");
+    };
+    box.innerHTML = `<div class="card">
+      <div class="toolbar"><b>${esc(title)}</b>
+        ${isDefault ? "" : `<span class="tag ${own ? "open" : ""}">${own ? "Using this department's own division" : "Using default groups"}</span>`}
+        <span class="grow"></span>
+        <button class="btn small" id="gAuto">⚙ Auto-divide</button>
+        <label class="btn small">⬆ Import Excel<input type="file" id="gImp" accept=".xlsx,.xls,.csv" hidden></label>
+        <button class="btn small" id="gXls">⬇ Excel</button>
+        ${!isDefault && own ? `<button class="btn small danger" id="gReset">Use default groups</button>` : ""}
+        <button class="btn small primary" id="gSave">Save changes</button></div>
+      <p class="small" id="gCount"></p>
+      <p class="small muted">${isDefault ? "Type a group (A, B, C …) for each student." :
+        "Type this department's group for each student. Leave a box empty to use the student's default group (shown in grey)."}</p>
+      <div class="scroll"><table class="tbl" id="gt"><tr><th>Roll</th><th>Name</th>${isDefault ? "" : "<th>Default group</th>"}<th>${isDefault ? "Default group" : esc(deptName(dept)) + " group"}</th></tr>
+      ${list.map((x) => `<tr><td>${esc(x.roll_no)}</td><td>${esc(x.full_name)}</td>${isDefault ? "" : `<td class="muted">${esc(x.default_group || "–")}</td>`}
+        <td><input data-id="${x.id}" value="${esc(isDefault ? x.group || "" : x.dept_group || "")}" placeholder="${esc(isDefault ? "" : x.default_group || "")}" maxlength="10" style="width:90px;text-transform:uppercase"></td></tr>`).join("")}
+      </table></div></div>`;
+    const refresh = () => ($("#gCount").innerHTML = counts());
+    $$("#gt input").forEach((i) => (i.oninput = refresh)); refresh();
+
+    $("#gAuto").onclick = () => modal({
+      title: "Auto-divide by roll number",
+      body: `<p class="small">Students are taken in roll-number order and split into equal consecutive groups.</p>
+        <label>Number of groups<input type="number" id="an" min="2" max="26" value="4"></label>
+        <label>Group names<select id="as"><option value="L">A, B, C, D …</option><option value="N">1, 2, 3, 4 …</option><option value="P">Prefix + number (e.g. D1, D2 …)</option></select></label>
+        <label>Prefix (only for "Prefix + number")<input id="ap" value="${esc(isDefault ? "G" : (deptName(dept) || "G").slice(0, 1).toUpperCase())}" maxlength="4"></label>
+        <p class="small muted">Nothing is saved until you click <b>Save changes</b>.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Fill groups", kind: "primary", onClick: (c, el) => {
+        const n = Math.max(2, Math.min(26, Number($("#an", el).value) || 4)), st = $("#as", el).value, pre = $("#ap", el).value.trim().toUpperCase();
+        const inputs = $$("#gt input[data-id]"), size = Math.ceil(inputs.length / n);
+        inputs.forEach((inp, k) => { const g = Math.floor(k / size); inp.value = st === "L" ? String.fromCharCode(65 + g) : st === "N" ? String(g + 1) : pre + (g + 1); });
+        refresh(); c(); toast("Groups filled – check them, then click Save changes.", "info", 5000);
+      } }]
+    });
+    $("#gImp").onchange = async (e) => {
+      const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+      const wb = XLSX.read(await f.arrayBuffer());
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
+      const key = (r, words) => Object.keys(r).find((k) => words.some((w) => k.toLowerCase().replace(/[^a-z]/g, "").includes(w)));
+      const byRoll = new Map(list.map((x) => [String(x.roll_no).trim().toLowerCase(), x.id]));
+      let n = 0, miss = 0;
+      rows.forEach((r) => {
+        const kr = key(r, ["roll"]), kg = key(r, ["group", "batch"]); if (!kr || !kg) return;
+        const id = byRoll.get(String(r[kr]).trim().toLowerCase());
+        const inp = id && $(`#gt input[data-id="${id}"]`);
+        if (inp) { inp.value = grp(r[kg]); n++; } else miss++;
+      });
+      refresh();
+      toast(n ? `${n} groups filled from Excel${miss ? `, ${miss} roll numbers not found` : ""}. Click Save changes.` : "No rows found. Columns needed: Roll No, Group.", n ? "info" : "error", 6000);
+    };
+    $("#gXls").onclick = () => {
+      const aoa = [["Roll No", "Name", ...(isDefault ? [] : ["Default group"]), "Group"]];
+      list.forEach((x) => { const inp = $(`#gt input[data-id="${x.id}"]`); aoa.push([x.roll_no, x.full_name, ...(isDefault ? [] : [x.default_group || ""]), grp(inp.value) || grp(inp.placeholder)]); });
+      const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 10 }];
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Groups");
+      XLSX.writeFile(wb, S.safeName(`SAMS Groups ${isDefault ? "Default" : deptName(dept)} ${batchName(batch)}`) + ".xlsx");
+    };
+    const r = $("#gReset"); if (r) r.onclick = () => modal({
+      title: "Use default groups?", body: `<p>${esc(deptName(dept))}'s own division for ${esc(batchName(batch))} will be removed and all students go back to their default groups.
+        Past attendance records are not changed, but percentages are recalculated with the default groups.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Use default groups", kind: "danger", onClick: async (c) => {
+        await rpc("reset_dept_groups", { p_department_id: dept, p_batch_id: batch }); c(); toast("Default groups restored", "success"); loadGroupEditor(deptVal, batch); } }]
+    });
+    $("#gSave").onclick = async () => {
+      const rows = $$("#gt input[data-id]").map((i) => ({ student_id: Number(i.dataset.id), group: grp(i.value) }));
+      try {
+        const res = isDefault ? await rpc("set_default_groups", { p_batch_id: batch, p_rows: rows })
+                              : await rpc("set_dept_groups", { p_department_id: dept, p_batch_id: batch, p_rows: rows });
+        toast(`Saved (${(res.set || 0) + (res.cleared || 0)} changes). All changes are recorded in the audit trail.`, "success", 5000);
+        loadGroupEditor(deptVal, batch);
+      } catch (e) { toast(S.errMsg(e), "error"); }
+    };
+  }
+
   // ================================================================ AUDIT
   async function viewAudit() {
     const main = $("#main");
@@ -982,10 +1135,32 @@
     main.innerHTML = `<h1>Audit trail</h1><p class="muted">Every manual correction and alternative entry, with reason, faculty and time. Records cannot be edited or deleted.</p>
       <form class="filters card" id="flt"><label>Department${deptSelect("dept")}</label><label>Batch${batchSelect()}</label>
       <label>Class date from<input type="date" name="from" value="${from}"></label><label>to<input type="date" name="to" value="${to}"></label>
-      <button class="btn primary">Show</button></form><div id="al" class="card"></div>`;
+      <button class="btn primary">Show</button></form>
+      <h2>Attendance corrections</h2><div id="al" class="card"></div>
+      <h2>Practical group changes</h2><div id="gl" class="card"></div>`;
     $("#flt").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target);
-      showAudit({ dept: f.get("dept"), batch: f.get("batch"), from: f.get("from"), to: f.get("to") }, $("#al")); };
+      showAudit({ dept: f.get("dept"), batch: f.get("batch"), from: f.get("from"), to: f.get("to") }, $("#al"));
+      showGroupHistory(Number(f.get("dept")), Number(f.get("batch"))); };
     $("#flt").requestSubmit();
+  }
+
+
+  async function showGroupHistory(dept, batch) {
+    const box = $("#gl");
+    let data;
+    try { data = await rpc("group_history", { p_department_id: dept, p_batch_id: batch }); }
+    catch (e) { box.innerHTML = `<p class="muted">${esc(S.errMsg(e))}</p>`; return; }
+    box.innerHTML = data.length ? `<div class="toolbar"><span class="small muted">Changes to ${esc(deptName(dept))}'s own groups and to default groups (all ${esc(batchName(batch))} students).</span>
+        <span class="grow"></span><button class="btn small" id="gaxls">⬇ Excel</button></div>
+      <div class="scroll" style="max-height:45vh"><table class="tbl"><tr><th>Changed at</th><th>Division</th><th>Student</th><th>Change</th><th>By</th></tr>
+      ${data.map((a) => `<tr><td class="nowrap">${fmtDateTime(a.changed_at)}</td><td>${esc(a.scope)}</td><td><b>${esc(a.roll_no)}</b> ${esc(a.full_name)}</td>
+        <td>${esc(a.old_group || "none")} → <b>${esc(a.new_group || (a.scope === "Default group" ? "none" : "default"))}</b></td><td>${esc(a.by || "")}</td></tr>`).join("")}</table></div>`
+      : `<p class="muted">No group changes recorded.</p>`;
+    const b = $("#gaxls"); if (b) b.onclick = () => {
+      const ws = XLSX.utils.json_to_sheet(data.map((a) => ({ "Changed at": fmtDateTime(a.changed_at), "Division": a.scope, "Roll No": a.roll_no,
+        "Name": a.full_name, "Old group": a.old_group || "", "New group": a.new_group || "", "By": a.by })));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Group changes"); XLSX.writeFile(wb, "SAMS_group_changes.xlsx");
+    };
   }
 
   async function showAudit(flt, target) {
