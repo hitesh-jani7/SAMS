@@ -173,7 +173,7 @@
         <div class="brand"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(state.settings.institution_name || "")}</span></div></div>
         <nav>${myTabs.map((t) =>
           `<a href="#" data-tab="${t.id}" class="${state.tab === t.id ? "active" : ""}"><span>${t.icon}</span>${t.label}</a>`).join("")}
-          ${isViewer() ? "" : `<a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student link</a>`}</nav>
+          ${isViewer() ? "" : `<a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student / parent link</a>`}</nav>
         <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(ROLE_LABEL[role()] || role())}
           ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : isViewer() ? " · All departments" : ""}</span>
           <button class="btn ghost small" id="logout">Log out</button></div>
@@ -231,17 +231,23 @@
 
 
   // ================================================================ SHARE STUDENT LINK
-  function studentLink() {
+  function studentLink(page = "student.html") {
     const u = new URL(location.href);
     u.hash = ""; u.search = "";
-    u.pathname = u.pathname.replace(/[^/]*$/, "") + "student.html";
+    u.pathname = u.pathname.replace(/[^/]*$/, "") + page;
     return u.href;
   }
 
-  function shareStudentLink() {
-    const link = studentLink();
+  function shareStudentLink(who = "student") {
+    const parent = who === "parent";
+    const link = studentLink(parent ? "parent.html" : "student.html");
     const inst = state.settings.institution_name || "";
-    const msg = `*SAMS – Attendance App${inst ? " (" + inst + ")" : ""}*
+    const msg = parent ? `*SAMS Parent – see your ward's attendance${inst ? " (" + inst + ")" : ""}*
+1. Open this link: ${link}
+2. Android (Chrome): tap ⋮ → *Add to Home screen / Install app*. iPhone (Safari): Share → *Add to Home Screen*.
+3. Tap *New registration*: enter your name, *your mobile number or email as given to the college*, your ward's batch and roll number, and create a password.
+4. You can then see daily attendance and the monthly report, and you will get alerts if your ward is absent on more than ${state.settings.parent_absent_days ?? 5} consecutive class days or monthly attendance falls below ${state.settings.parent_alert_pct ?? 75}%.
+More than one child in the college? Use *Profile → Add child*.` : `*SAMS – Attendance App${inst ? " (" + inst + ")" : ""}*
 1. Open this link on *your own phone*: ${link}
 2. Android (Chrome): tap ⋮ → *Add to Home screen / Install app*.
    iPhone (Safari): tap Share → *Add to Home Screen*, then open SAMS from the new icon.
@@ -256,18 +262,21 @@
       catch (e) { prompt("Copy this:", text); }
     };
     const m = modal({
-      title: "Share the student app", wide: true,
-      body: `<div class="share-grid">
-          <div class="share-qr" id="shareQr">${svg}<p class="qr-hint">Scan to open <b>SAMS Student</b></p></div>
+      title: parent ? "Share the parent app" : "Share the student app", wide: true,
+      body: `<div class="seg" style="max-width:360px"><button class="${parent ? "" : "on"}" data-who="student">Student app</button><button class="${parent ? "on" : ""}" data-who="parent">Parent app</button></div>
+        <div class="share-grid">
+          <div class="share-qr" id="shareQr">${svg}<p class="qr-hint">Scan to open <b>${parent ? "SAMS Parent" : "SAMS Student"}</b></p></div>
           <div>
-            <label>Student link<input id="slink" value="${esc(link)}" readonly></label>
+            <label>${parent ? "Parent" : "Student"} link<input id="slink" value="${esc(link)}" readonly></label>
             <div class="btn-row"><button class="btn primary" id="cpLink">Copy link</button>
               <button class="btn" id="cpMsg">Copy WhatsApp message</button>
               <a class="btn" id="waBtn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Open in WhatsApp</a></div>
             <div class="btn-row"><button class="btn" id="fsQr">⛶ Show QR full screen</button><button class="btn" id="dlQr">⬇ Download QR image</button></div>
-            <p class="small muted">Import the student list first (Students &amp; devices). Students can register only if their roll number and mobile/email are on that list.</p>
+            <p class="small muted">${parent ? "Parents can register only with the parent mobile / email recorded in Students &amp; devices (Parent Mobile / Parent Email columns)."
+              : "Import the student list first (Students &amp; devices). Students can register only if their roll number and mobile/email are on that list."}</p>
           </div></div>`
     });
+    $$("[data-who]", m.el).forEach((b) => (b.onclick = () => { m.close(); shareStudentLink(b.dataset.who); }));
     $("#cpLink", m.el).onclick = () => copy(link, "Link");
     $("#cpMsg", m.el).onclick = () => copy(msg, "Message");
     $("#fsQr", m.el).onclick = () => { const p = $("#shareQr", m.el); (p.requestFullscreen || p.webkitRequestFullscreen).call(p); };
@@ -278,8 +287,8 @@
         const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
         g.drawImage(img, 0, 0, size, size);
         g.fillStyle = "#1e3a5f"; g.font = "bold 44px Segoe UI, Arial"; g.textAlign = "center";
-        g.fillText("SAMS Student – scan to open", size / 2, size + 60);
-        c.toBlob((b) => S.download("SAMS_student_link_QR.png", b));
+        g.fillText(parent ? "SAMS Parent – scan to open" : "SAMS Student – scan to open", size / 2, size + 60);
+        c.toBlob((b) => S.download(parent ? "SAMS_parent_link_QR.png" : "SAMS_student_link_QR.png", b));
       };
       img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent($("#shareQr svg", m.el).outerHTML);
     };
@@ -948,10 +957,10 @@
     bsel.onchange = load;
     $("#q").oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#stuList tr[data-q]").forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
     $("#tpl").onclick = () => {
-      const ws = XLSX.utils.aoa_to_sheet([["Roll No", "Name", "Mobile", "Email", "Group"],
-        ["25001", "Example Student", "9876543210", "student@example.com", "A"],
-        ["25002", "Second Student", "9876500000", "", "B"]]);
-      ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 28 }, { wch: 8 }];
+      const ws = XLSX.utils.aoa_to_sheet([["Roll No", "Name", "Mobile", "Email", "Group", "Parent Mobile", "Parent Email"],
+        ["25001", "Example Student", "9876543210", "student@example.com", "A", "9812345678", "parent@example.com"],
+        ["25002", "Second Student", "9876500000", "", "B", "9898989898", ""]]);
+      ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 28 }, { wch: 8 }, { wch: 15 }, { wch: 28 }];
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Students"); XLSX.writeFile(wb, "SAMS_student_import_template.xlsx");
     };
     $("#imp").onchange = (e) => importStudents(e.target.files[0], Number(bsel.value)).finally(() => { e.target.value = ""; load(); });
@@ -966,15 +975,26 @@
     $("#stuList").innerHTML = `<p class="small">${list.length} students · ${reg} registered · ${list.length - reg} not yet registered ·
       Practical groups: ${Object.keys(gc).length ? Object.entries(gc).sort().map(([k, n]) => `${k === "none" ? "<b>no group</b>" : "Group " + esc(k)}: ${n}`).join(", ") : "–"}
       <span class="muted">(set groups with the "Group" column in Import Excel, or with Edit)</span></p>
-      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Default group</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Phone</th><th>Status</th><th></th></tr>
+      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Default group</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Phone</th><th>Parent contact</th><th>Parent app</th><th>Status</th><th></th></tr>
       ${list.map((s) => `<tr data-q="${esc((s.roll_no + " " + s.full_name + " " + (s.mobile || "")).toLowerCase())}" class="${s.status !== "active" ? "dim" : ""}">
         <td>${esc(s.roll_no)}</td><td>${esc(s.full_name)}</td><td><b>${esc(s.group || "–")}</b></td><td>${esc(s.mobile || "")}</td><td class="small">${esc(s.email || "")}</td>
         <td>${s.registered ? "✓" : `<span class="muted">no</span>`}</td>
         <td class="small">${esc(s.device || "")}${s.pending_device ? ` <span class="tag warn">change requested</span>` : ""}</td>
+        <td class="small">${esc([s.parent_mobile, s.parent_email].filter(Boolean).join(", ") || "–")}</td>
+        <td>${s.parents ? "✓" : `<span class="muted">no</span>`}</td>
         <td>${esc(s.status)}</td>
         <td class="nowrap"><button class="btn small" data-ed="${s.id}">Edit</button>
-          ${s.registered ? `<button class="btn small ghost" data-rs="${s.id}">Reset login/phone</button>` : ""}</td></tr>`).join("")}</table></div>`;
+          ${s.registered ? `<button class="btn small ghost" data-rs="${s.id}">Reset login/phone</button>` : ""}
+          ${s.parents ? `<button class="btn small ghost" data-rp="${s.id}">Reset parent login</button>` : ""}</td></tr>`).join("")}</table></div>`;
     $$("[data-ed]").forEach((b) => (b.onclick = () => editStudent(list.find((s) => s.id === Number(b.dataset.ed)), batch, () => loadStudents(batch))));
+    $$("[data-rp]").forEach((b) => (b.onclick = () => {
+      const s = list.find((x) => x.id === Number(b.dataset.rp));
+      modal({ title: "Reset parent login?", body: `<p>The parent account linked to <b>${esc(s.roll_no)} ${esc(s.full_name)}</b> will be removed from this student.
+        The parent can register again (e.g. after a forgotten password or a changed number). Attendance is not affected.</p>
+        <p class="small">Check the parent contact in <b>Edit</b> first if the number has changed.</p>`,
+        actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Reset parent login", kind: "danger", onClick: async (c) => {
+          await rpc("reset_parent", { p_student: s.id }); toast("Parent login reset", "success"); c(); loadStudents(batch); } }] });
+    }));
     $$("[data-rs]").forEach((b) => (b.onclick = () => {
       const s = list.find((x) => x.id === Number(b.dataset.rs));
       modal({ title: "Reset registration?", body: `<p><b>${esc(s.roll_no)} ${esc(s.full_name)}</b> will be logged out and the registered phone removed.
@@ -989,13 +1009,18 @@
     if (!file) return;
     const wb = XLSX.read(await file.arrayBuffer());
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
-    const pick = (r, keys) => { for (const k of Object.keys(r)) if (keys.some((x) => k.toLowerCase().replace(/[^a-z]/g, "").includes(x))) return String(r[k]).trim(); return ""; };
-    const data = rows.map((r) => ({ roll_no: pick(r, ["roll", "regno", "enrol"]), full_name: pick(r, ["name"]), mobile: pick(r, ["mobile", "phone", "contact"]), email: pick(r, ["email", "mail"]), group: pick(r, ["group", "practicalbatch", "subbatch"]).toUpperCase() }))
+    const norm = (k) => k.toLowerCase().replace(/[^a-z]/g, "");
+    const isParent = (k) => /parent|father|mother|guardian/.test(norm(k));
+    // student columns ignore "Parent ..." columns; parent columns use only them
+    const pick = (r, keys, parent = false) => { for (const k of Object.keys(r)) if (isParent(k) === parent && keys.some((x) => norm(k).includes(x))) return String(r[k]).trim(); return ""; };
+    const data = rows.map((r) => ({ roll_no: pick(r, ["roll", "regno", "enrol"]), full_name: pick(r, ["name"]), mobile: pick(r, ["mobile", "phone", "contact"]),
+      email: pick(r, ["email", "mail"]), group: pick(r, ["group", "practicalbatch", "subbatch"]).toUpperCase(),
+      parent_mobile: pick(r, ["mobile", "phone", "contact"], true), parent_email: pick(r, ["email", "mail"], true) }))
       .filter((r) => r.roll_no && r.full_name);
     if (!data.length) return toast("No rows found. Columns needed: Roll No, Name, Mobile, Email.", "error", 6000);
     return new Promise((resolve) => modal({
       title: `Import ${data.length} students into ${batchName(batch)}?`,
-      body: `<p class="small">First rows:</p><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Mobile</th><th>Email</th><th>Group</th></tr>${data.slice(0, 5).map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${esc(r.mobile)}</td><td>${esc(r.email)}</td><td>${esc(r.group)}</td></tr>`).join("")}</table>
+      body: `<p class="small">First rows:</p><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Mobile</th><th>Email</th><th>Group</th><th>Parent mobile</th><th>Parent email</th></tr>${data.slice(0, 5).map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${esc(r.mobile)}</td><td>${esc(r.email)}</td><td>${esc(r.group)}</td><td>${esc(r.parent_mobile)}</td><td>${esc(r.parent_email)}</td></tr>`).join("")}</table>
         <p class="small">Existing roll numbers are updated; new ones are added. Each student needs a mobile <i>or</i> email to register.</p>`,
       actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => { c(); resolve(); } },
         { label: "Import", kind: "primary", onClick: async (c) => {
@@ -1011,11 +1036,14 @@
         <label>Name<input id="e_name" value="${esc(s ? s.full_name : "")}"></label>
         <label>Mobile<input id="e_mob" value="${esc(s ? s.mobile || "" : "")}"></label>
         <label>Email<input id="e_mail" value="${esc(s ? s.email || "" : "")}"></label>
+        <label>Parent mobile (for the parent app)<input id="e_pm" value="${esc(s ? s.parent_mobile || "" : "")}"></label>
+        <label>Parent email<input id="e_pe" value="${esc(s ? s.parent_email || "" : "")}"></label>
         <label>Default practical group (e.g. A, B, C – departments may use their own division)<input id="e_grp" value="${esc(s ? s.group || "" : "")}" maxlength="10"></label>
         ${s ? `<label>Status<select id="e_st"><option value="active" ${s.status === "active" ? "selected" : ""}>Active</option><option value="inactive" ${s.status !== "active" ? "selected" : ""}>Inactive (left / transferred)</option></select></label>` : ""}`,
       actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Save", kind: "primary", onClick: async (c, el) => {
         const rec = { full_name: $("#e_name", el).value.trim(), mobile: $("#e_mob", el).value.trim() || null, email: ($("#e_mail", el).value.trim().toLowerCase()) || null,
-          practical_group: $("#e_grp", el).value.trim().toUpperCase() || null };
+          practical_group: $("#e_grp", el).value.trim().toUpperCase() || null,
+          parent_mobile: $("#e_pm", el).value.trim() || null, parent_email: $("#e_pe", el).value.trim().toLowerCase() || null };
         if (!rec.full_name) return toast("Name is required", "warn");
         let res;
         if (s) res = await sb.from("students").update({ ...rec, status: $("#e_st", el).value }).eq("id", s.id);
@@ -1239,6 +1267,8 @@
           <label>Institution name<input id="s_inst" value="${esc(st.institution_name || "")}"></label>
           <label>QR refresh interval (seconds)<input id="s_int" type="number" min="5" max="60" value="${esc(st.qr_interval_sec || 10)}"></label>
           <label>Min. sessions before shortage alerts<input id="s_min" type="number" min="1" value="${esc(st.min_sessions_for_alert || 5)}"></label>
+          <label>Parent alert: monthly Theory / Practical below (%)<input id="s_ppct" type="number" min="1" max="100" value="${esc(st.parent_alert_pct ?? 75)}"></label>
+          <label>Parent alert: absent on more than (consecutive class days)<input id="s_pdays" type="number" min="1" max="60" value="${esc(st.parent_absent_days ?? 5)}"></label>
         </div>
         <h3>Session types → eligibility group</h3>
         <p class="small muted">The six standard types are always available. Use <b>Add session type</b> for others, e.g. <i>Histology practical</i> or
@@ -1300,7 +1330,9 @@
       if (new Set(labels).size !== labels.length) return toast("Two session types have the same label for the same department.", "warn", 5000);
       const int = Math.max(5, Math.min(60, Number($("#s_int").value) || 10));
       const rows = [{ key: "institution_name", value: $("#s_inst").value.trim() }, { key: "qr_interval_sec", value: int },
-        { key: "min_sessions_for_alert", value: Number($("#s_min").value) || 5 }, { key: "session_types", value: types }];
+        { key: "min_sessions_for_alert", value: Number($("#s_min").value) || 5 }, { key: "session_types", value: types },
+        { key: "parent_alert_pct", value: Math.max(1, Math.min(100, Number($("#s_ppct").value) || 75)) },
+        { key: "parent_absent_days", value: Math.max(1, Number($("#s_pdays").value) || 5) }];
       const { error } = await sb.from("app_settings").upsert(rows);
       if (error) return toast(S.errMsg(error), "error");
       toast("Settings saved", "success"); await loadMasters(); renderShell();
