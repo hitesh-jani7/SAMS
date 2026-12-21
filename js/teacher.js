@@ -938,18 +938,27 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     if (needMasters(main)) return;
     const pend = await rpc("pending_devices").catch(() => []);
     main.innerHTML = `<h1>Students & devices</h1>
-      ${pend.length ? `<div class="card attention"><h2>Phone change requests (${pend.length})</h2>
-        <p class="small">Approve only after the student has met you in person. Approving disables the old phone.</p>
-        <table class="tbl"><tr><th>Student</th><th>Batch</th><th>Old phone</th><th>New phone</th><th>Requested</th><th></th></tr>
-        ${pend.map((p) => `<tr><td><b>${esc(p.roll_no)}</b> ${esc(p.full_name)}</td><td>${esc(p.batch)}</td><td class="small">${esc(p.old_device || "–")}</td>
-        <td class="small">${esc(p.label || "")}</td><td>${fmtDateTime(p.requested_at)}</td>
-        <td class="nowrap"><button class="btn small ok" data-ap="${p.id}">Approve</button> <button class="btn small danger" data-rj="${p.id}">Reject</button></td></tr>`).join("")}</table></div>` : ""}
+      ${pend.length ? `<div class="card attention"><h2>Phone change requests (${pend.length} ${pend.length === 1 ? "student" : "students"})</h2>
+        <p class="small">One row per student (the latest request). <b>Same phone ✓</b> = the request comes from the same phone hardware as the registered
+          one – usually the student opened SAMS from WhatsApp, another browser, or iPhone Safari instead of the home-screen icon. These are safe to approve.
+          <b>Different phone ⚠</b> = approve only after the student has met you in person. Approving disables the old registration.</p>
+        ${pend.some((p) => p.same_phone) ? `<button class="btn ok" id="apSame">✓ Approve all "same phone" requests (${pend.filter((p) => p.same_phone).length})</button>` : ""}
+        <div class="scroll" style="max-height:50vh"><table class="tbl"><tr><th>Student</th><th>Batch</th><th>Check</th><th>Registered phone</th><th>Requesting from</th><th>Requested</th><th></th></tr>
+        ${pend.map((p) => `<tr><td><b>${esc(p.roll_no)}</b> ${esc(p.full_name)}${p.requests > 1 ? ` <span class="tag">${p.requests} requests</span>` : ""}</td><td>${esc(p.batch)}</td>
+        <td>${p.same_phone ? `<span class="tag present">Same phone ✓</span>` : `<span class="tag absent">Different phone ⚠</span>`}</td>
+        <td class="small">${esc(p.old_device || "–")}</td><td class="small">${esc(p.label || "")}</td><td class="nowrap">${fmtDateTime(p.requested_at)}</td>
+        <td class="nowrap"><button class="btn small ok" data-ap="${p.id}">Approve</button> <button class="btn small danger" data-rj="${p.id}">Reject</button></td></tr>`).join("")}</table></div></div>` : ""}
       <div class="card"><div class="toolbar"><label>Batch ${batchSelect("batch")}</label><span class="grow"></span>
         <input id="q" placeholder="Search" style="width:150px">
         <button class="btn small" id="tpl">⬇ Import template</button>
         <label class="btn small primary">⬆ Import Excel<input type="file" id="imp" accept=".xlsx,.xls,.csv" hidden></label>
         <button class="btn small" id="add">+ Add student</button></div>
         <div id="stuList"><p class="muted">Loading…</p></div></div>`;
+    const aps = $("#apSame"); if (aps) aps.onclick = () => modal({ title: "Approve same-phone requests?",
+      body: `<p>All requests marked <b>Same phone ✓</b> will be approved. Each student's SAMS will work again on the phone/browser they are using now.</p>
+        <p class="small">Requests marked <b>Different phone ⚠</b> are not touched.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Approve all", kind: "ok", onClick: async (c) => {
+        const n = await rpc("approve_same_phone_requests"); toast(`${n} requests approved`, "success"); c(); viewStudents(); } }] });
     $$("[data-ap]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.ap), p_approve: true }); toast("New phone approved", "success"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
     $$("[data-rj]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.rj), p_approve: false }); toast("Request rejected"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
     const bsel = $("select[name=batch]");

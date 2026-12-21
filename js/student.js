@@ -6,23 +6,67 @@
   const st = { token: localStorage.getItem("sams_st_token"), me: null, tab: "home", scanner: null, lastUnread: null, poll: null };
 
   // ---------- device identity ----------
-  function deviceId() {
-    let id = localStorage.getItem("sams_device_id");
+  // The phone is recognised by a random ID kept in THREE places (localStorage, cookie, IndexedDB), so that
+  // clearing one of them does not make SAMS think it is a new phone. A hardware "fingerprint" (same for every
+  // browser on the same phone) lets the admin see that a change request is really the same phone.
+  const DID = "sams_device_id";
+  const idb = (mode, fn) => new Promise((res) => {
+    try {
+      const rq = indexedDB.open("sams", 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
+      rq.onsuccess = () => { try { const tx = rq.result.transaction("kv", mode); const r = fn(tx.objectStore("kv")); tx.oncomplete = () => res(r && r.result); tx.onerror = () => res(null); } catch (e) { res(null); } };
+      rq.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+  const getCookie = () => (document.cookie.match(/(?:^|; )sams_did=([^;]+)/) || [])[1];
+  const setCookie = (v) => { document.cookie = `sams_did=${v}; max-age=315360000; path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`; };
+  let didCache = null;
+  async function deviceId() {
+    if (didCache) return didCache;
+    let id = null;
+    try { id = localStorage.getItem(DID); } catch (e) { /* */ }
+    if (!id) id = getCookie();
+    if (!id) id = await idb("readonly", (os) => os.get(DID));
     if (!id) {
       const rnd = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
       id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)) + "-" + rnd;
-      localStorage.setItem("sams_device_id", id);
     }
+    try { localStorage.setItem(DID, id); } catch (e) { /* */ }
+    setCookie(id);
+    await idb("readwrite", (os) => os.put(id, DID));
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* */ }   // ask the browser not to clear SAMS data
+    didCache = id;
     return id;
   }
-  function deviceLabel() {
-    const ua = navigator.userAgent;
-    const os = /Android ([\d.]+)/.exec(ua) ? "Android " + /Android ([\d.]+)/.exec(ua)[1]
+  async function phoneModel() {
+    try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      const h = await navigator.userAgentData.getHighEntropyValues(["model", "platformVersion"]);
+      return { model: h.model || "", ver: h.platformVersion || "" };
+    } } catch (e) { /* */ }
+    return { model: "", ver: "" };
+  }
+  async function fingerprint() {
+    let gpu = "";
+    try { const c = document.createElement("canvas").getContext("webgl"); const ext = c && c.getExtension("WEBGL_debug_renderer_info");
+      gpu = ext ? c.getParameter(ext.UNMASKED_RENDERER_WEBGL) : (c ? c.getParameter(c.RENDERER) : ""); } catch (e) { /* */ }
+    const pm = await phoneModel();
+    const parts = [/iPhone|iPad/.test(navigator.userAgent) ? "ios" : /Android/.test(navigator.userAgent) ? "android" : navigator.platform,
+      pm.model, Math.min(screen.width, screen.height), Math.max(screen.width, screen.height), devicePixelRatio,
+      navigator.hardwareConcurrency || "", navigator.deviceMemory || "", navigator.maxTouchPoints || "", gpu,
+      Intl.DateTimeFormat().resolvedOptions().timeZone];
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(parts.join("|")));
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  }
+  async function deviceLabel() {
+    const ua = navigator.userAgent, pm = await phoneModel();
+    const os = /Android/.test(ua) ? "Android" + (pm.ver ? " " + pm.ver.split(".")[0] : / Android ([\d.]+)/.test(ua) ? " " + / Android ([\d.]+)/.exec(ua)[1] : "")
       : /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : "Other";
-    const model = (/Android [\d.]+; ([^;)]+)/.exec(ua) || [])[1] || "";
+    const uaModel = ((/Android [\d.]+; ([^;)]+)/.exec(ua) || [])[1] || "").trim();
+    const model = pm.model || (uaModel && uaModel !== "K" ? uaModel : "");
     const br = /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /CriOS|Chrome/.test(ua) ? "Chrome" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Safari/.test(ua) ? "Safari" : "Browser";
-    const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone ? " (app)" : "";
-    return `${os}${model ? " · " + model.trim() : ""} · ${br}${standalone} · ${screen.width}x${screen.height}`;
+    const inApp = /WhatsApp|Instagram|FBAN|FBAV|FB_IAB|Telegram|Snapchat|Line\/|; wv\)/i.test(ua);
+    const where = matchMedia("(display-mode: standalone)").matches || navigator.standalone ? " (app)" : inApp ? " (inside WhatsApp/other app)" : "";
+    return `${os}${model ? " · " + model : ""} · ${br}${where} · ${screen.width}x${screen.height}`;
   }
 
   async function call(name, args) {
@@ -92,8 +136,10 @@
       <img src="icons/sams-192.png" class="logo" alt="SAMS"><h1>SAMS</h1><p class="muted">Smart Attendance Management System</p>
       <div class="seg"><button class="${mode === "login" ? "on" : ""}" data-m="login">Login</button><button class="${mode === "register" ? "on" : ""}" data-m="register">New registration</button></div>
       <div id="installBox"></div>
-      ${iOS && !standalone ? `<div class="note small">iPhone: add SAMS to the Home Screen <b>first</b>, then register / log in from the home-screen icon. Otherwise your phone may be treated as a new device.</div>` : ""}
-      ${mode === "login" ? `<form id="f">
+      ${iOS && !standalone && !inAppBrowser ? `<div class="note small">iPhone: add SAMS to the Home Screen <b>first</b>, then register / log in from the home-screen icon – and always open SAMS from that icon. Otherwise your phone may be treated as a new device.</div>` : ""}
+      ${!iOS && !inAppBrowser ? `<div class="note small">Always open SAMS the <b>same way</b> (the SAMS icon or Chrome). Opening it from WhatsApp or another browser makes your phone look like a new device.</div>` : ""}
+      ${inAppBrowser ? `<div class="note small"><b>Login and registration are not possible inside WhatsApp / other apps</b>, because your phone would not be recognised later.
+        Open this page in ${iOS ? "Safari" : "Chrome"} (see above), then log in there.</div>` : mode === "login" ? `<form id="f">
           <label>Mobile number / email / roll no<input name="id" required autocomplete="username"></label>
           <label>Password<input name="pw" type="password" required autocomplete="current-password"></label>
           <button class="btn primary block big">Log in</button></form>
@@ -109,6 +155,7 @@
     </div>`;
     $$("[data-m]").forEach((b) => (b.onclick = () => renderAuth(b.dataset.m)));
     drawInstall();
+    if (!$("#f")) return;
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -116,12 +163,13 @@
       try {
         let r;
         if (mode === "login") {
-          r = await rpc("student_login", { p_identifier: f.get("id"), p_password: f.get("pw"), p_device_id: deviceId(), p_device_label: deviceLabel() });
+          r = await rpc("student_login", { p_identifier: f.get("id"), p_password: f.get("pw"), p_device_id: await deviceId(),
+            p_device_label: await deviceLabel(), p_fingerprint: await fingerprint() });
           if (!r.ok) throw new Error(r.error);
         } else {
           if (f.get("pw") !== f.get("pw2")) throw new Error("Passwords do not match");
           r = await rpc("student_register", { p_batch_id: Number(f.get("batch")), p_roll_no: f.get("roll"), p_contact: f.get("contact"),
-            p_password: f.get("pw"), p_device_id: deviceId(), p_device_label: deviceLabel() });
+            p_password: f.get("pw"), p_device_id: await deviceId(), p_device_label: await deviceLabel(), p_fingerprint: await fingerprint() });
         }
         st.token = r.token; localStorage.setItem("sams_st_token", r.token);
         if (r.device === "pending") toast("This is a new phone. A change request was sent to your teacher.", "warn", 7000);
@@ -143,7 +191,9 @@
     const me = st.me;
     app.innerHTML = `<div class="m-app">
       <header class="m-head"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(me.name)} · ${esc(me.roll_no)}</span></div></header>
-      ${me.device !== "active" ? `<div class="banner warn">⚠ This phone is not your registered device${me.device === "pending" ? " – change request is waiting for teacher approval" : ""}. You can view attendance but cannot mark it.</div>` : ""}
+      ${me.device !== "active" ? `<div class="banner warn">⚠ SAMS does not recognise this phone/browser as your registered device${me.device === "pending" ? " – a change request is waiting for approval" : ""}. You can view attendance but cannot mark it.
+        <br><small>Same phone as before? You probably opened SAMS from WhatsApp, another browser, or (iPhone) Safari instead of the home-screen icon.
+        Next time open SAMS from the place you registered. Your teacher / admin can approve this request.</small></div>` : ""}
       <section id="view" class="m-view"></section>
       <nav class="m-nav">
         ${[["home", "⌂", "Home"], ["month", "▦", "Monthly"], ["alerts", "🔔", "Alerts"], ["profile", "☺", "Profile"]].map(([id, ic, lb]) =>
