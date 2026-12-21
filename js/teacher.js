@@ -953,7 +953,11 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <button class="btn small" id="tpl">⬇ Import template</button>
         <label class="btn small primary">⬆ Import Excel<input type="file" id="imp" accept=".xlsx,.xls,.csv" hidden></label>
         <button class="btn small" id="add">+ Add student</button></div>
-        <div id="stuList"><p class="muted">Loading…</p></div></div>`;
+        <div id="stuList"><p class="muted">Loading…</p></div></div>
+      <div class="card"><div class="toolbar"><h2 style="margin:0">Phone change history</h2><span class="grow"></span>
+        <input id="hq" placeholder="Search" style="width:150px"><button class="btn small" id="hxls">⬇ Excel</button></div>
+        <p class="small muted">Phone changes approved for the selected batch – visible to the administrator only.</p>
+        <div id="devHist"><p class="muted">Loading…</p></div></div>`;
     const aps = $("#apSame"); if (aps) aps.onclick = () => modal({ title: "Approve same-phone requests?",
       body: `<p>All requests marked <b>Same phone ✓</b> will be approved. Each student's SAMS will work again on the phone/browser they are using now.</p>
         <p class="small">Requests marked <b>Different phone ⚠</b> are not touched.</p>`,
@@ -962,7 +966,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     $$("[data-ap]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.ap), p_approve: true }); toast("New phone approved", "success"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
     $$("[data-rj]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.rj), p_approve: false }); toast("Request rejected"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
     const bsel = $("select[name=batch]");
-    const load = () => loadStudents(Number(bsel.value));
+    const load = () => { loadStudents(Number(bsel.value)); loadDeviceHistory(Number(bsel.value)); };
     bsel.onchange = load;
     $("#q").oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#stuList tr[data-q]").forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
     $("#tpl").onclick = () => {
@@ -975,6 +979,30 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     $("#imp").onchange = (e) => importStudents(e.target.files[0], Number(bsel.value)).finally(() => { e.target.value = ""; load(); });
     $("#add").onclick = () => editStudent(null, Number(bsel.value), load);
     load();
+  }
+
+  async function loadDeviceHistory(batch) {
+    const box = $("#devHist"); if (!box) return;
+    let data;
+    try { data = await rpc("device_history", { p_batch_id: batch }); }
+    catch (e) { box.innerHTML = `<p class="muted">${esc(S.errMsg(e))}</p>`; return; }
+    box.innerHTML = data.length ? `<p class="small">${data.length} approved change${data.length === 1 ? "" : "s"} ·
+        ${new Set(data.map((d) => d.roll_no)).size} student${new Set(data.map((d) => d.roll_no)).size === 1 ? "" : "s"}</p>
+      <div class="scroll" style="max-height:50vh"><table class="tbl" id="ht"><tr><th>Student</th><th>Old phone</th><th>New phone</th><th>Requested</th><th>Approved</th><th>By</th></tr>
+      ${data.map((d) => `<tr data-q="${esc((d.roll_no + " " + d.full_name).toLowerCase())}"><td><b>${esc(d.roll_no)}</b> ${esc(d.full_name)}</td>
+        <td class="small">${esc(d.old_phone || "–")}</td><td class="small">${esc(d.new_phone || "–")}${d.current ? ` <span class="tag present">current</span>` : ""}</td>
+        <td class="nowrap">${fmtDateTime(d.requested_at)}</td><td class="nowrap">${fmtDateTime(d.approved_at)}</td><td>${esc(d.approved_by || "")}</td></tr>`).join("")}</table></div>`
+      : `<p class="muted">No phone changes approved for this batch.</p>`;
+    $("#hq").oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#ht tr[data-q]").forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
+    $("#hxls").onclick = () => {
+      if (!data.length) return toast("Nothing to download", "warn");
+      const ws = XLSX.utils.json_to_sheet(data.map((d) => ({ "Roll No": d.roll_no, "Name": d.full_name, "Old phone": d.old_phone || "",
+        "New phone": d.new_phone || "", "Current phone": d.current ? "Yes" : "No", "Requested": fmtDateTime(d.requested_at),
+        "Approved": fmtDateTime(d.approved_at), "Approved by": d.approved_by || "" })));
+      ws["!cols"] = [{ wch: 12 }, { wch: 26 }, { wch: 40 }, { wch: 40 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 20 }];
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Phone changes");
+      XLSX.writeFile(wb, S.safeName(`SAMS Phone changes ${batchName(batch)}`) + ".xlsx");
+    };
   }
 
   async function loadStudents(batch) {
