@@ -117,6 +117,7 @@
     try { st.me = await call("student_me"); } catch (e) { if (!st.token) return; toast(S.errMsg(e), "error"); return renderOffline(); }
     st.lastUnread = st.me.unread;
     renderShell();
+    refreshDeviceDetails();
     startPolling();
   }
 
@@ -124,6 +125,17 @@
     app.innerHTML = `<div class="auth-card"><img src="icons/sams-192.png" class="logo" alt=""><h1>No connection</h1>
       <p>SAMS needs internet (mobile data is fine) to mark attendance.</p><button class="btn primary block" id="rt">Try again</button></div>`;
     $("#rt").onclick = boot;
+  }
+
+  // Keep the registered phone's model / fingerprint up to date (at most once a day, silently)
+  async function refreshDeviceDetails() {
+    try {
+      if (!st.me || st.me.device !== "active") return;
+      const last = Number(localStorage.getItem("sams_dev_refresh") || 0);
+      if (Date.now() - last < 20 * 3600 * 1000) return;
+      await call("student_device_refresh", { p_label: await deviceLabel(), p_fingerprint: await fingerprint() });
+      localStorage.setItem("sams_dev_refresh", String(Date.now()));
+    } catch (e) { /* not important – try again next time */ }
   }
 
   // ---------- login / registration ----------
