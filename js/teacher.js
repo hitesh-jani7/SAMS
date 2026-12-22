@@ -412,6 +412,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
             <button class="btn danger" id="close">■ Close attendance</button>
             <button class="btn ghost small" id="min">Leave open & go back</button>
           </div>
+          <div id="flagBox"></div>
           <h3>Recently marked</h3><ol id="recent" class="recent"></ol>
         </div>
       </div></div>`;
@@ -448,6 +449,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       const r = await rpc("session_roster", { p_session: L.s.id });
       if (!state.live) return;
       L.roster = r.students;
+      drawFlags(r.flags || [], L.s, $("#flagBox"), refreshRoster);
       const present = L.roster.filter((x) => x.status === "present");
       $("#cPresent").textContent = present.length;
       $("#cTotal").textContent = L.roster.length;
@@ -455,6 +457,33 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       $("#recent").innerHTML = recent.map((x) => `<li><b>${esc(x.roll_no)}</b> ${esc(x.full_name)}
         ${x.method !== "qr" ? `<span class="tag">${esc(x.method)}</span>` : ""}<span class="muted"> ${fmtDateTime(x.marked_at).split(", ").pop()}</span></li>`).join("");
     } catch (e) { /* temporary network issue: keep showing QR */ }
+  }
+
+  // Two roll numbers marked from the same phone hardware -> teacher checks both students
+  function drawFlags(flags, session, box, after) {
+    if (!box) return;
+    const key = flags.map((f) => f.id).join(",");
+    if (box.dataset.key === key) return;        // unchanged: keep buttons stable
+    box.dataset.key = key;
+    if (!flags.length) { box.innerHTML = ""; return; }
+    box.innerHTML = `<div class="flag-card"><b>⚠ Same phone used for two roll numbers (${flags.length})</b>
+      <p class="small">Call both names. If both stand up with their own phones, click <b>Both present</b>. Otherwise mark the missing student absent.</p>
+      ${flags.map((f) => `<div class="flag-row" data-f="${f.id}"><div><b>${esc(f.a_roll)}</b> ${esc(f.a_name)} &nbsp;&amp;&nbsp; <b>${esc(f.b_roll)}</b> ${esc(f.b_name)}</div>
+        <div class="btn-row"><button class="btn small ok" data-v="${f.id}">✓ Both present (own phones)</button>
+        <button class="btn small danger" data-x="${f.id}" data-st="${f.a_id}">✗ ${esc(f.a_roll)} not in class</button>
+        <button class="btn small danger" data-x="${f.id}" data-st="${f.b_id}">✗ ${esc(f.b_roll)} not in class</button></div></div>`).join("")}</div>`;
+    $$("[data-v]", box).forEach((b) => (b.onclick = async () => {
+      try { await rpc("resolve_flag", { p_flag: Number(b.dataset.v), p_action: "verified" }); toast("Noted – these two will not be flagged again", "success"); box.dataset.key = "-"; after && after(); }
+      catch (e) { toast(S.errMsg(e), "error"); }
+    }));
+    $$("button[data-x]", box).forEach((b) => (b.onclick = async () => {
+      try {
+        await rpc("correct_attendance", { p_session: session.id, p_student: Number(b.dataset.st), p_status: "absent", p_method: "manual",
+          p_reason: "Not in class – marked from another student's phone (shared phone)" });
+        await rpc("resolve_flag", { p_flag: Number(b.dataset.x), p_action: "handled" });
+        toast("Marked absent and logged in the audit trail", "success"); box.dataset.key = "-"; after && after();
+      } catch (e) { toast(S.errMsg(e), "error"); }
+    }));
   }
 
   function randomCheck() {
@@ -544,17 +573,40 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
   function sessionTitle(s) {
     return `${deptName(s.department_id)} - ${batchName(s.batch_id)}${s.group_name ? " - Group " + s.group_name : ""} - ${typeLabel(s.session_type)} - ${s.session_date}`;
   }
+  // ---------- Excel colours ----------
+  const XS = {
+    head: { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { patternType: "solid", fgColor: { rgb: "1E3A5F" } } },
+    title: { font: { bold: true, sz: 13, color: { rgb: "1E3A5F" } } },
+    absent: { font: { color: { rgb: "9C1C1C" } }, fill: { patternType: "solid", fgColor: { rgb: "FBDADA" } } },
+    absentBold: { font: { bold: true, color: { rgb: "9C1C1C" } }, fill: { patternType: "solid", fgColor: { rgb: "FBDADA" } } },
+    present: { font: { color: { rgb: "1F7A4D" } } },
+    warn: { font: { color: { rgb: "8A5300" } }, fill: { patternType: "solid", fgColor: { rgb: "FFF1D6" } } }
+  };
+  function styleRow(ws, r, ncol, style) {
+    for (let c = 0; c < ncol; c++) {
+      const a = XLSX.utils.encode_cell({ r, c });
+      if (!ws[a]) ws[a] = { t: "s", v: "" };
+      ws[a].s = style;
+    }
+  }
+
   async function exportSession(s) {
     const r = await rpc("session_roster", { p_session: s.id });
     const rows = r.students.map((x) => ({
       "Roll No": x.roll_no, "Name": x.full_name, "Group": x.group || "", "Status": x.status ? x.status.toUpperCase() : "ABSENT",
       "Method": x.method === "auto_absent" ? "" : (x.method || ""), "Time": x.marked_at && x.status === "present" ? fmtDateTime(x.marked_at) : "", "Note": x.note || ""
     }));
+    const nAbs = rows.filter((x) => x.Status !== "PRESENT").length;
     const head = [[state.settings.institution_name || ""], [sessionTitle(s) + (s.topic ? " - " + s.topic : "")],
-      [`Present: ${rows.filter((x) => x.Status === "PRESENT").length} / ${rows.length}`], []];
+      [`Present: ${rows.length - nAbs} / ${rows.length}    Absent: ${nAbs} (absent rows are shown in red)`], []];
     const ws = XLSX.utils.aoa_to_sheet(head);
     XLSX.utils.sheet_add_json(ws, rows, { origin: "A5" });
     ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 40 }];
+    // colours: header row navy, ABSENT rows red
+    ws["A1"].s = XS.title; ws["A2"].s = XS.title;
+    styleRow(ws, 4, 7, XS.head);
+    rows.forEach((x, i) => { if (x.Status !== "PRESENT") styleRow(ws, 5 + i, 7, XS.absent); });
+    ws["!freeze"] = { xSplit: 0, ySplit: 5 };
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Attendance");
     XLSX.writeFile(wb, S.safeName("SAMS " + sessionTitle(s)) + ".xlsx");
   }
@@ -610,6 +662,8 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 7 }, ...B.types.flatMap(() => [{ wch: 13 }, { wch: 10 }]), { wch: 16 }, { wch: 18 }, { wch: 24 }];
+    styleRow(ws, 4, header.length, XS.head);
+    B.rows.forEach((r, i) => { if (r.short) styleRow(ws, 5 + i, header.length, XS.absent); });
     XLSX.utils.book_append_sheet(wb, ws, sheetName(prefix ? `${prefix} Summary` : "Summary"));
 
     const sessions = reg ? reg.sessions.filter((s) => !B.group || applies(s.group, B.group)) : [];
@@ -622,6 +676,11 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         ...sessions.map((s) => st.marks[s.id] || (!applies(s.group, st.group) ? "NA" : s.status === "open" ? "open" : "-"))]));
       const rs = XLSX.utils.aoa_to_sheet(raoa);
       rs["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 7 }, ...sessions.map(() => ({ wch: 10 }))];
+      styleRow(rs, 3, h1.length, XS.head);
+      for (let r = 4; r < raoa.length; r++) for (let c = 3; c < h1.length; c++) {
+        const cell = rs[XLSX.utils.encode_cell({ r, c })];
+        if (cell && /^A/.test(cell.v)) cell.s = XS.absentBold; else if (cell && /^P/.test(cell.v)) cell.s = XS.present;
+      }
       XLSX.utils.book_append_sheet(wb, rs, sheetName(prefix ? `${prefix} Register` : "Register"));
       const list = [["Date", "Time", "Type", "Students", "Topic", "Faculty", "Status"], ...sessions.map((s) => [s.date, s.time, typeLabel(s.type), groupLabel(s.group), s.topic || "", s.faculty || "", s.status])];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(list), sheetName(prefix ? `${prefix} Sessions` : "Sessions"));
@@ -777,7 +836,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     const draw = async (m) => {
       const r = await rpc("session_roster", { p_session: s.id });
       const P = r.students.filter((x) => x.status === "present").length;
-      $(".modal-body", m.el).innerHTML = `<p><b>${P}</b> present of ${r.students.length} · status <span class="tag ${s.status}">${s.status}</span></p>
+      $(".modal-body", m.el).innerHTML = `<div id="rflags"></div><p><b>${P}</b> present of ${r.students.length} · status <span class="tag ${s.status}">${s.status}</span></p>
         <input id="rq" placeholder="Filter roll no / name" class="mb">
         <table class="tbl" id="rt"><tr><th>Roll</th><th>Name</th><th>Status</th><th>Method</th><th>Note</th><th></th></tr>
         ${r.students.map((x) => `<tr data-q="${esc((x.roll_no + " " + x.full_name).toLowerCase())}">
@@ -785,6 +844,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
           <td><span class="tag ${x.status || "none"}">${esc(x.status || (s.status === "open" ? "not marked" : "absent"))}</span></td>
           <td>${esc(x.method === "auto_absent" ? "" : x.method || "")}</td><td class="small">${esc(x.note || "")}</td>
           <td>${editable ? `<button class="btn small" data-fix="${x.id}" data-cur="${x.status || ""}">Change</button>` : ""}</td></tr>`).join("")}</table>`;
+      if (editable) drawFlags(r.flags || [], s, $("#rflags", m.el), () => draw(m));
       $("#rq", m.el).oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#rt tr[data-q]", m.el).forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
       $$("[data-fix]", m.el).forEach((b) => (b.onclick = () => correctionDialog(s, r.students.find((x) => x.id === Number(b.dataset.fix)), () => draw(m))));
       return r;
@@ -941,11 +1001,14 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       ${pend.length ? `<div class="card attention"><h2>Phone change requests (${pend.length} ${pend.length === 1 ? "student" : "students"})</h2>
         <p class="small">One row per student (the latest request). <b>Same phone ✓</b> = the request comes from the same phone hardware as the registered
           one – usually the student opened SAMS from WhatsApp, another browser, or iPhone Safari instead of the home-screen icon. These are safe to approve.
-          <b>Different phone ⚠</b> = approve only after the student has met you in person. Approving disables the old registration.</p>
+          <b>Different phone ⚠</b> = approve only after the student has met you in person. Approving disables the old registration.
+          <b>Shared phone? ⚠</b> = this phone has the same hardware as <i>another student's</i> registered phone – check both students' phones in person
+          (two identical-model phones are fine; approving remembers that they are different phones).</p>
         ${pend.some((p) => p.same_phone) ? `<button class="btn ok" id="apSame">✓ Approve all "same phone" requests (${pend.filter((p) => p.same_phone).length})</button>` : ""}
         <div class="scroll" style="max-height:50vh"><table class="tbl"><tr><th>Student</th><th>Batch</th><th>Check</th><th>Registered phone</th><th>Requesting from</th><th>Requested</th><th></th></tr>
         ${pend.map((p) => `<tr><td><b>${esc(p.roll_no)}</b> ${esc(p.full_name)}${p.requests > 1 ? ` <span class="tag">${p.requests} requests</span>` : ""}</td><td>${esc(p.batch)}</td>
-        <td>${p.same_phone ? `<span class="tag present">Same phone ✓</span>` : `<span class="tag absent">Different phone ⚠</span>`}</td>
+        <td>${p.note ? `<span class="tag absent">Shared phone? ⚠</span><br><span class="small">${esc(p.note)}</span>`
+              : p.same_phone ? `<span class="tag present">Same phone ✓</span>` : `<span class="tag absent">Different phone ⚠</span>`}</td>
         <td class="small">${esc(p.old_device || "–")}</td><td class="small">${esc(p.label || "")}</td><td class="nowrap">${fmtDateTime(p.requested_at)}</td>
         <td class="nowrap"><button class="btn small ok" data-ap="${p.id}">Approve</button> <button class="btn small danger" data-rj="${p.id}">Reject</button></td></tr>`).join("")}</table></div></div>` : ""}
       <div class="card"><div class="toolbar"><label>Batch ${batchSelect("batch")}</label><span class="grow"></span>
@@ -954,6 +1017,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <label class="btn small primary">⬆ Import Excel<input type="file" id="imp" accept=".xlsx,.xls,.csv" hidden></label>
         <button class="btn small" id="add">+ Add student</button></div>
         <div id="stuList"><p class="muted">Loading…</p></div></div>
+      <div class="card" id="sharedCard"></div>
       <div class="card"><div class="toolbar"><h2 style="margin:0">Phone change history</h2><span class="grow"></span>
         <input id="hq" placeholder="Search" style="width:150px"><button class="btn small" id="hxls">⬇ Excel</button></div>
         <p class="small muted">Phone changes approved for the selected batch – visible to the administrator only.</p>
@@ -966,7 +1030,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     $$("[data-ap]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.ap), p_approve: true }); toast("New phone approved", "success"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
     $$("[data-rj]").forEach((b) => (b.onclick = async () => { try { await rpc("decide_device", { p_device_row: Number(b.dataset.rj), p_approve: false }); toast("Request rejected"); viewStudents(); } catch (e) { toast(S.errMsg(e), "error"); } }));
     const bsel = $("select[name=batch]");
-    const load = () => { loadStudents(Number(bsel.value)); loadDeviceHistory(Number(bsel.value)); };
+    const load = () => { loadStudents(Number(bsel.value)); loadDeviceHistory(Number(bsel.value)); loadSharedPhones(); };
     bsel.onchange = load;
     $("#q").oninput = (e) => { const q = e.target.value.toLowerCase(); $$("#stuList tr[data-q]").forEach((tr) => (tr.style.display = tr.dataset.q.includes(q) ? "" : "none")); };
     $("#tpl").onclick = () => {
@@ -979,6 +1043,29 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     $("#imp").onchange = (e) => importStudents(e.target.files[0], Number(bsel.value)).finally(() => { e.target.value = ""; load(); });
     $("#add").onclick = () => editStudent(null, Number(bsel.value), load);
     load();
+  }
+
+  async function loadSharedPhones() {
+    const box = $("#sharedCard"); if (!box) return;
+    let groups;
+    try { groups = await rpc("shared_phones"); } catch (e) { box.innerHTML = ""; return; }
+    box.innerHTML = `<h2 style="margin:0 0 .4rem">Possible shared phones ${groups.length ? `<span class="tag absent">${groups.length}</span>` : ""}</h2>
+      <p class="small muted">Registered phones with identical hardware. Either one phone is being used for several roll numbers, or the students own
+        identical-model phones. Check their phones in person: <b>Verified</b> if they are separate phones, or <b>Reset</b> the roll number that is not genuine.</p>
+      ${groups.length ? groups.map((g) => `<div class="flag-row"><div class="small muted">${esc(g.phone || "")}</div>
+        <div>${g.students.map((x) => `<span class="shared-stu"><b>${esc(x.roll_no)}</b> ${esc(x.full_name)} <span class="muted small">${esc(x.batch)}</span>
+          <button class="btn small ghost" data-srs="${x.id}" data-name="${esc(x.roll_no + " " + x.full_name)}">Reset</button></span>`).join("")}</div>
+        <button class="btn small ok" data-vg="${esc(g.fingerprint)}">✓ Verified – separate phones</button></div>`).join("")
+      : `<p class="muted">None found. (Phone details fill in as students open SAMS.)</p>`}`;
+    $$("[data-vg]", box).forEach((b) => (b.onclick = async () => {
+      try { await rpc("verify_shared_group", { p_fingerprint: b.dataset.vg }); toast("Marked as separate phones", "success"); loadSharedPhones(); }
+      catch (e) { toast(S.errMsg(e), "error"); }
+    }));
+    $$("[data-srs]", box).forEach((b) => (b.onclick = () => modal({ title: "Reset registration?",
+      body: `<p><b>${esc(b.dataset.name)}</b> will be logged out and the registered phone removed. The genuine student must register again on their <b>own</b> phone.
+        Attendance records are not changed – correct wrongly marked classes in Sessions & corrections.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Reset", kind: "danger", onClick: async (c) => {
+        await rpc("reset_student", { p_student: Number(b.dataset.srs) }); toast("Registration reset", "success"); c(); viewStudents(); } }] })));
   }
 
   async function loadDeviceHistory(batch) {

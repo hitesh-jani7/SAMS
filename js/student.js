@@ -184,7 +184,9 @@
             p_password: f.get("pw"), p_device_id: await deviceId(), p_device_label: await deviceLabel(), p_fingerprint: await fingerprint() });
         }
         st.token = r.token; localStorage.setItem("sams_st_token", r.token);
-        if (r.device === "pending") toast("This is a new phone. A change request was sent to your teacher.", "warn", 7000);
+        if (r.device === "pending") toast(mode === "register"
+          ? "Registered, but this phone looks like a phone already registered to another student. Please meet your teacher to get it approved."
+          : "This phone/browser is not your registered device. A request was sent to your teacher.", "warn", 9000);
         else toast(`Welcome, ${r.name}`, "success");
         boot();
       } catch (er) { toast(S.errMsg(er), "error", 6000); btn.disabled = false; }
@@ -204,8 +206,8 @@
     app.innerHTML = `<div class="m-app">
       <header class="m-head"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(me.name)} · ${esc(me.roll_no)}</span></div></header>
       ${me.device !== "active" ? `<div class="banner warn">⚠ SAMS does not recognise this phone/browser as your registered device${me.device === "pending" ? " – a change request is waiting for approval" : ""}. You can view attendance but cannot mark it.
-        <br><small>Same phone as before? You probably opened SAMS from WhatsApp, another browser, or (iPhone) Safari instead of the home-screen icon.
-        Next time open SAMS from the place you registered. Your teacher / admin can approve this request.</small></div>` : ""}
+        <br><small>${me.device_note ? "This phone looks like a phone already registered to another student. Please meet your teacher – each student must use their own phone."
+          : "Same phone as before? You probably opened SAMS from WhatsApp, another browser, or (iPhone) Safari instead of the home-screen icon. Next time open SAMS from the place you registered. Your teacher / admin can approve this request."}</small></div>` : ""}
       <section id="view" class="m-view"></section>
       <nav class="m-nav">
         ${[["home", "⌂", "Home"], ["month", "▦", "Monthly"], ["alerts", "🔔", "Alerts"], ["profile", "☺", "Profile"]].map(([id, ic, lb]) =>
