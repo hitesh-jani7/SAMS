@@ -157,3 +157,7 @@ body.student{background:var(--bg)}
 .day-card.absent{border-left-color:var(--bad)} .day-card.partial{border-left-color:var(--warn)}
 .day-head{display:flex;justify-content:space-between;font-size:.9rem} .day-card.absent .day-head span{color:var(--bad);font-weight:700}
 .day-card .daylist li{padding:.35rem 0}
+.flag-card{background:var(--warnbg);border:1px solid #efd29b;border-radius:10px;padding:.7rem .8rem;margin:.8rem 0}
+.flag-card b{color:var(--warn)} .flag-row{border-top:1px solid #efd29b;padding:.5rem 0;display:flex;flex-direction:column;gap:.35rem}
+#sharedCard .flag-row{border-top:1px solid var(--line)}
+.shared-stu{display:inline-flex;align-items:center;gap:.35rem;margin:0 .8rem .3rem 0}
