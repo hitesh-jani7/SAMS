@@ -353,12 +353,15 @@
       const list = await call("student_attendance", { p_from: from, p_to: to });
       const byType = {};
       list.forEach((x) => { if (x.status === "open") return; const k = x.department + " · " + x.type_label;
-        byType[k] = byType[k] || { p: 0, t: 0 }; byType[k].t++; if (x.status === "present") byType[k].p++; });
-      const P = list.filter((x) => x.status === "present").length, T = list.filter((x) => x.status !== "open").length;
-      $("#ml").innerHTML = list.length ? `<div class="month-total"><b>${P}/${T}</b> classes attended in ${esc(S.monthLabel(ym))} (${pctText(pct(P, T))})</div>
+        const w = Number(x.weight) || 1;
+        byType[k] = byType[k] || { p: 0, t: 0 }; byType[k].t += w; if (x.status === "present") byType[k].p += w; });
+      // a 2-hour practical counts as 2 attendances
+      const wsum = (a) => a.reduce((n, x) => n + (Number(x.weight) || 1), 0);
+      const P = wsum(list.filter((x) => x.status === "present")), T = wsum(list.filter((x) => x.status !== "open"));
+      $("#ml").innerHTML = list.length ? `<div class="month-total"><b>${P}/${T}</b> attendances in ${esc(S.monthLabel(ym))} (${pctText(pct(P, T))})</div>
         <table class="tbl small">${Object.entries(byType).map(([k, c]) => `<tr><td>${esc(k)}</td><td>${c.p}/${c.t}</td><td>${pctText(pct(c.p, c.t))}</td></tr>`).join("")}</table>
         <h3>Day-wise</h3><ul class="daylist">${list.map((x) => `<li class="${x.status}"><span class="d">${fmtDate(x.date)}<small>${esc(x.time)}</small></span>
-          <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.group ? " · Gr " + esc(x.group) : ""}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
+          <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.weight > 1 ? ` (×${x.weight})` : ""}${x.group ? " · Gr " + esc(x.group) : ""}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
           <span class="s">${x.status === "present" ? "Present" : x.status === "open" ? "Open" : "Absent"}</span></li>`).join("")}</ul>`
         : `<p class="muted">No classes recorded in this month.</p>`;
     } catch (e) { $("#ml").innerHTML = `<p class="muted">${esc(S.errMsg(e))}</p>`; }

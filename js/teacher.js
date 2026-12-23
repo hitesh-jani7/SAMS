@@ -207,6 +207,10 @@
     `<select name="${name}" required>${options(activeBatches(), "id", "name", selected ?? (activeBatches()[0] || {}).id, "Select batch")}</select>`;
   // session types usable for a department: active, and for all departments or this department
   const typesFor = (deptId) => state.types.filter((t) => t.active !== false && (!t.department_id || Number(t.department_id) === Number(deptId)));
+  // attendances one class of this type counts as by default (set in Administration), e.g. practical = 2
+  const perClass = (code) => Math.max(1, Math.min(6, Number((state.types.find((t) => t.code === code) || {}).per_class) || 1));
+  const wSel = (name, sel) => `<select name="${name}">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${n === sel ? "selected" : ""}>${n} attendance${n > 1 ? "s" : ""}${n > 1 ? ` (${n}-hour class)` : ""}</option>`).join("")}</select>`;
+  const wTag = (w) => (Number(w) > 1 ? ` <span class="tag open">×${w}</span>` : "");
   const typeSelect = (name = "type", selected, deptId) =>
     `<select name="${name}" required>${options(deptId ? typesFor(deptId) : state.types.filter((t) => t.active !== false), "code", "label", selected || "theory")}</select>`;
 
@@ -309,6 +313,8 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <label>Department${deptSelect("dept_start", null, "take")}</label>
         <label>MBBS batch${batchSelect()}</label>
         <label>Session type<span id="typeBox">${typeSelect("type", null, state.me.department_id || (takeDepts()[0] || {}).id)}</span></label>
+        <label>Each student present gets<span id="wBox">${wSel("weight", 1)}</span>
+          <span class="small muted">For a 2-hour practical choose 2, for a 3-hour dissection 3 – one QR scan then counts as 2 or 3 attendances.</span></label>
         <label>Students attending<select name="group" id="grpSel"><option value="">Whole batch (all students)</option></select>
           <span class="small muted" id="grpInfo"></span></label>
         <label>Topic (optional)<input name="topic" placeholder="e.g. Cardiac cycle"></label>
@@ -318,7 +324,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       <div class="card"><h2>Open sessions</h2>
         ${(open || []).length ? `<table class="tbl"><tr><th>Date</th><th>Class</th><th></th></tr>${open.map((s) => `<tr>
           <td>${fmtDate(s.session_date)}</td><td>${esc(deptName(s.department_id))} · ${esc(batchName(s.batch_id))}<br>
-          <span class="muted">${esc(typeLabel(s.session_type))}${s.group_name ? " · Group " + esc(s.group_name) : ""}${s.topic ? " – " + esc(s.topic) : ""}</span></td>
+          <span class="muted">${esc(typeLabel(s.session_type))}${wTag(s.weight)}${s.group_name ? " · Group " + esc(s.group_name) : ""}${s.topic ? " – " + esc(s.topic) : ""}</span></td>
           <td><button class="btn small" data-resume="${s.id}">Resume</button></td></tr>`).join("")}</table>`
           : `<p class="muted">No open sessions.</p>`}
         <h3>How it works</h3>
@@ -344,6 +350,8 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     const loadTypes = () => {
       const dp = $("#start select[name=dept_start]").value, cur = ($("#start select[name=type]") || {}).value;
       $("#typeBox").innerHTML = typeSelect("type", typesFor(dp).some((t) => t.code === cur) ? cur : null, dp);
+      const setW = () => { $("#start select[name=weight]").value = String(perClass($("#start select[name=type]").value)); };
+      $("#start select[name=type]").onchange = setW; setW();
     };
     $("#start select[name=batch]").onchange = loadGroups;
     $("#start select[name=dept_start]").onchange = () => { loadTypes(); loadGroups(); };
@@ -354,7 +362,8 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       try {
         const s = await rpc("start_session", {
           p_department_id: Number(f.get("dept_start")), p_batch_id: Number(f.get("batch")),
-          p_type: f.get("type"), p_topic: f.get("topic"), p_date: f.get("date"), p_group: f.get("group") || null
+          p_type: f.get("type"), p_topic: f.get("topic"), p_date: f.get("date"), p_group: f.get("group") || null,
+          p_weight: Number(f.get("weight")) || 1
         });
         startLive(s);
       } catch (er) { toast(S.errMsg(er), "error"); }
@@ -395,7 +404,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     const main = $("#main");
     main.innerHTML = `<div class="live">
       <div class="live-head">
-        <div><h1>${esc(deptName(s.department_id))} · ${esc(typeLabel(s.session_type))}</h1>
+        <div><h1>${esc(deptName(s.department_id))} · ${esc(typeLabel(s.session_type))}${s.weight > 1 ? ` <span class="tag open">counts ×${s.weight}</span>` : ""}</h1>
           <div class="muted">${esc(batchName(s.batch_id))}${s.group_name ? ` · <b class="tag open">Group ${esc(s.group_name)}</b>` : ""} · ${fmtDate(s.session_date)}${s.topic ? " · " + esc(s.topic) : ""}</div></div>
         <div class="count"><b id="cPresent">0</b><span>present of <b id="cTotal">–</b></span></div>
       </div>
@@ -572,7 +581,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
 
   // ================================================================ exports
   function sessionTitle(s) {
-    return `${deptName(s.department_id)} - ${batchName(s.batch_id)}${s.group_name ? " - Group " + s.group_name : ""} - ${typeLabel(s.session_type)} - ${s.session_date}`;
+    return `${deptName(s.department_id)} - ${batchName(s.batch_id)}${s.group_name ? " - Group " + s.group_name : ""} - ${typeLabel(s.session_type)}${s.weight > 1 ? " (x" + s.weight + ")" : ""} - ${s.session_date}`;
   }
   // ---------- Excel colours ----------
   const XS = {
@@ -599,7 +608,8 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     }));
     const nAbs = rows.filter((x) => x.Status !== "PRESENT").length;
     const head = [[state.settings.institution_name || ""], [sessionTitle(s) + (s.topic ? " - " + s.topic : "")],
-      [`Present: ${rows.length - nAbs} / ${rows.length}    Absent: ${nAbs} (absent rows are shown in red)`], []];
+      [`Present: ${rows.length - nAbs} / ${rows.length}    Absent: ${nAbs} (absent rows are shown in red)` +
+        (r.session.weight > 1 ? `    This class counts as ${r.session.weight} attendances for each student` : "")], []];
     const ws = XLSX.utils.aoa_to_sheet(head);
     XLSX.utils.sheet_add_json(ws, rows, { origin: "A5" });
     ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 40 }];
@@ -678,7 +688,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     const sessions = reg ? reg.sessions.filter((s) => !B.group || applies(s.group, B.group)) : [];
     if (sessions.length) {
       const ids = new Set(B.rows.map((r) => r.id));
-      const h1 = ["Roll No", "Name", "Group", ...sessions.map((s) => `${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${typeLabel(s.type)}${grp(s.group) ? " Gr-" + grp(s.group) : ""}${s.time ? " " + s.time : ""}`)];
+      const h1 = ["Roll No", "Name", "Group", ...sessions.map((s) => `${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${typeLabel(s.type)}${s.weight > 1 ? " x" + s.weight : ""}${grp(s.group) ? " Gr-" + grp(s.group) : ""}${s.time ? " " + s.time : ""}`)];
       const raoa = [[`Day-wise register - ${B.dept.name} - ${B.batch}${gTxt} - ${periodText}`],
         ["P = present, A = absent, * = manual/alternative entry, NA = class of another practical group (not counted)"], [], h1];
       reg.students.filter((st) => ids.has(st.id)).forEach((st) => raoa.push([st.roll_no, st.full_name, grp(st.group),
@@ -828,16 +838,34 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         .gte("session_date", f.get("from")).lte("session_date", f.get("to"))
         .order("session_date", { ascending: false }).order("start_time", { ascending: false });
       if (error) return toast(S.errMsg(error), "error");
-      $("#list").innerHTML = data.length ? `<table class="tbl"><tr><th>Date</th><th>Time</th><th>Type</th><th>Students</th><th>Topic</th><th>Faculty</th><th>Status</th><th></th></tr>
+      $("#list").innerHTML = data.length ? `<table class="tbl"><tr><th>Date</th><th>Time</th><th>Type</th><th>Counts as</th><th>Students</th><th>Topic</th><th>Faculty</th><th>Status</th><th></th></tr>
         ${data.map((s) => `<tr><td>${fmtDate(s.session_date)}</td><td>${esc((s.start_time || "").slice(0, 5))}</td><td>${esc(typeLabel(s.session_type))}</td>
+        <td class="nowrap">${s.weight || 1}${canTake(s.department_id) ? ` <button class="btn small ghost" data-w="${s.id}" title="Change">✎</button>` : ""}</td>
         <td>${esc(groupLabel(s.group_name))}</td><td>${esc(s.topic || "")}</td><td>${esc(s.faculty_name || "")}</td><td><span class="tag ${s.status}">${s.status}</span></td>
         <td class="nowrap"><button class="btn small" data-open="${s.id}">${canTake(s.department_id) ? "Roster / correct" : "View roster"}</button>
         <button class="btn small ghost" data-xls="${s.id}">Excel</button></td></tr>`).join("")}</table>`
         : `<p class="muted">No sessions in this period.</p>`;
       $$("[data-open]").forEach((b) => (b.onclick = () => openRoster(data.find((s) => s.id === b.dataset.open))));
       $$("[data-xls]").forEach((b) => (b.onclick = () => exportSession(data.find((s) => s.id === b.dataset.xls)).catch((er) => toast(S.errMsg(er), "error"))));
+      $$("[data-w]").forEach((b) => (b.onclick = () => editWeight(data.find((s) => s.id === b.dataset.w), () => $("#flt").requestSubmit())));
     };
     $("#flt").requestSubmit();
+  }
+
+  // change how many attendances a class counts as (recorded with reason)
+  function editWeight(s, after) {
+    modal({
+      title: `Counts as – ${typeLabel(s.session_type)}, ${fmtDate(s.session_date)}`,
+      body: `<p class="small">Every student <b>present</b> in this class gets this many attendances (and every absent student this many absences).</p>
+        <label>This class counts as${wSel("w", s.weight || 1)}</label>
+        <label>Reason (recorded)<input id="wr" placeholder="e.g. 2-hour practical – forgot to choose 2"></label>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Save", kind: "primary", onClick: async (c, el) => {
+        const w = Number($("select[name=w]", el).value), why = $("#wr", el).value.trim();
+        if (!why) return toast("Please give a reason", "warn");
+        await rpc("set_session_weight", { p_session: s.id, p_weight: w, p_reason: why });
+        toast(`Saved – this class now counts as ${w} attendance${w > 1 ? "s" : ""}.`, "success"); c(); after && after();
+      } }]
+    });
   }
 
   async function openRoster(s) {
@@ -845,7 +873,9 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     const draw = async (m) => {
       const r = await rpc("session_roster", { p_session: s.id });
       const P = r.students.filter((x) => x.status === "present").length;
-      $(".modal-body", m.el).innerHTML = `<div id="rflags"></div><p><b>${P}</b> present of ${r.students.length} · status <span class="tag ${s.status}">${s.status}</span></p>
+      $(".modal-body", m.el).innerHTML = `<div id="rflags"></div><p><b>${P}</b> present of ${r.students.length} · status <span class="tag ${s.status}">${s.status}</span>
+        ${r.session.weight > 1 ? ` · counts as <b>${r.session.weight}</b> attendances` : ""}</p>
+        ${(r.weight_changes || []).map((c) => `<p class="small muted">'Counts as' changed ${c.old} → ${c.new} by ${esc(c.by)}, ${esc(fmtDateTime(c.at))}: ${esc(c.reason)}</p>`).join("")}
         <input id="rq" placeholder="Filter roll no / name" class="mb">
         <table class="tbl" id="rt"><tr><th>Roll</th><th>Name</th><th>Status</th><th>Method</th><th>Note</th><th></th></tr>
         ${r.students.map((x) => `<tr data-q="${esc((x.roll_no + " " + x.full_name).toLowerCase())}">
@@ -959,7 +989,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
           <td class="pct ${cls(r.cat.practical.pct, B.dept.practical_threshold)}">${pctText(r.cat.practical.pct)}</td>
           <td>${r.short ? `<span class="tag absent">Shortage</span>` : `<span class="tag present">Eligible</span>`}</td></tr>`).join("")}</table></div>
         ${priorNote(Ball.prior)}
-        <p class="small muted">P/T = attended / held <b>for that student</b> (whole-batch classes + classes of the student's own practical group).
+        <p class="small muted">P/T = attended / held <b>for that student</b> (whole-batch classes + classes of the student's own practical group; a class that counts as 2 or 3 attendances is counted 2 or 3 times).
           Theory % includes ${esc(B.types.filter((t) => t.category !== "practical").map((t) => t.label).join(", ") || "–")};
           Practical % includes ${esc(B.types.filter((t) => t.category === "practical").map((t) => t.label).join(", ") || "–")} (change in Administration).</p>
       </div>`;
@@ -996,7 +1026,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <tr class="b"><td>Theory (total)</td><td>${r.cat.theory.P}</td><td>${r.cat.theory.T}</td><td>${pctText(r.cat.theory.pct)}</td></tr>
         <tr class="b"><td>Practical (total)</td><td>${r.cat.practical.P}</td><td>${r.cat.practical.T}</td><td>${pctText(r.cat.practical.pct)}</td></tr></table>
         <h3>Day-wise</h3><div class="scroll" style="max-height:300px"><table class="tbl"><tr><th>Date</th><th>Type</th><th>Students</th><th>Topic</th><th>Status</th></tr>
-        ${reg.sessions.filter((s) => applies(s.group, r.group) || me.marks[s.id]).reverse().map((s) => { const v = me.marks[s.id] || "-"; return `<tr><td>${fmtDate(s.date)}</td><td>${esc(typeLabel(s.type))}</td><td>${esc(groupLabel(s.group))}</td><td>${esc(s.topic || "")}</td>
+        ${reg.sessions.filter((s) => applies(s.group, r.group) || me.marks[s.id]).reverse().map((s) => { const v = me.marks[s.id] || "-"; return `<tr><td>${fmtDate(s.date)}</td><td>${esc(typeLabel(s.type))}${wTag(s.weight)}</td><td>${esc(groupLabel(s.group))}</td><td>${esc(s.topic || "")}</td>
           <td><span class="tag ${v.startsWith("P") ? "present" : v.startsWith("A") ? "absent" : ""}">${v.startsWith("P") ? "Present" : v.startsWith("A") ? "Absent" : s.status}</span>${v.endsWith("*") ? " *" : ""}</td></tr>`; }).join("")}</table></div>`
     });
   }
@@ -1337,7 +1367,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       ${edit ? `<div class="card"><h2>Upload old attendance</h2>
         <ol class="small steps-list">
           <li>Click <b>Download template</b> – it already has all roll numbers and names of this batch.</li>
-          <li>Fill <b>Classes held</b> and <b>Classes attended</b> for each student (from your register), <i>or</i> upload your own date-wise
+          <li>Fill <b>Classes held</b> and <b>Classes attended</b> for each student (from your register; count a 2-hour practical as 2, a 3-hour dissection as 3), <i>or</i> upload your own date-wise
             register with one column per class and P / A in the cells.</li>
           <li>Choose the session type and the period, then choose the file. You will see a preview before anything is saved.</li></ol>
         <form id="pup" class="filters">
@@ -1566,17 +1596,21 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <h3>Session types → eligibility group</h3>
         <p class="small muted">The six standard types are always available. Use <b>Add session type</b> for others, e.g. <i>Histology practical</i> or
           <i>Dissection</i> for Anatomy – choose the department (or all departments) and whether it counts towards <b>Theory</b> or <b>Practical</b> attendance.
-          A type that has been used cannot be deleted; untick <b>Active</b> to hide it from new classes (past records stay).</p>
-        <table class="tbl" id="tt"><tr><th>Type</th><th>Label (shown to everyone)</th><th>Department</th><th>Counts towards</th><th>Active</th></tr>
+          A type that has been used cannot be deleted; untick <b>Active</b> to hide it from new classes (past records stay).
+          <b>Attendances per class</b> is the usual number of hours: e.g. Practical 2, Dissection 3. It is filled in automatically when a teacher
+          starts that class (the teacher can still change it for one class).</p>
+        <table class="tbl" id="tt"><tr><th>Type</th><th>Label (shown to everyone)</th><th>Department</th><th>Counts towards</th><th>Attendances per class</th><th>Active</th></tr>
         ${state.types.map((t) => `<tr data-code="${esc(t.code)}" data-custom="${t.custom ? 1 : 0}">
           <td class="small">${t.custom ? `<span class="tag open">other</span>` : esc(t.code)}</td>
           <td><input value="${esc(t.label)}" data-k="label" maxlength="40"></td>
           <td>${t.custom ? `<select data-k="department_id">${options(state.departments, "id", "name", t.department_id || "", "All departments")}</select>` : `<span class="muted">All departments</span>`}</td>
           <td><select data-k="category"><option value="theory" ${t.category === "theory" ? "selected" : ""}>Theory</option><option value="practical" ${t.category === "practical" ? "selected" : ""}>Practical</option></select></td>
+          <td><select data-k="per_class">${[1, 2, 3, 4, 5, 6].map((n) => `<option ${n === perClass(t.code) ? "selected" : ""}>${n}</option>`).join("")}</select></td>
           <td>${t.custom ? `<input type="checkbox" data-k="active" ${t.active !== false ? "checked" : ""}>` : `<span class="muted">✓</span>`}</td></tr>`).join("")}
         <tr id="newType"><td class="small"><b>+ New</b></td><td><input id="nt_label" placeholder="e.g. Histology practical" maxlength="40"></td>
           <td><select id="nt_dept">${options(state.departments, "id", "name", "", "All departments")}</select></td>
           <td><select id="nt_cat"><option value="practical">Practical</option><option value="theory">Theory</option></select></td>
+          <td><select id="nt_pc">${[1, 2, 3, 4, 5, 6].map((n) => `<option>${n}</option>`).join("")}</select></td>
           <td><button class="btn small primary" id="ntAdd" type="button">Add session type</button></td></tr></table>
         <button class="btn primary" id="saveSet">Save settings</button></div>`;
 
@@ -1604,15 +1638,18 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       tr.innerHTML = `<td class="small"><span class="tag open">other</span></td><td><input data-k="label" maxlength="40" value="${esc(label)}"></td>
         <td><select data-k="department_id">${options(state.departments, "id", "name", $("#nt_dept").value, "All departments")}</select></td>
         <td><select data-k="category"><option value="theory">Theory</option><option value="practical">Practical</option></select></td>
+        <td><select data-k="per_class">${[1, 2, 3, 4, 5, 6].map((n) => `<option>${n}</option>`).join("")}</select></td>
         <td><input type="checkbox" data-k="active" checked></td>`;
       $("[data-k=category]", tr).value = $("#nt_cat").value;
+      $("[data-k=per_class]", tr).value = $("#nt_pc").value;
       $("#newType").before(tr);
       $("#nt_label").value = "";
       toast(`"${label}" added – click Save settings to keep it.`, "info", 5000);
     };
     $("#saveSet").onclick = async () => {
       const types = $$("#tt tr[data-code]").map((tr) => {
-        const t = { code: tr.dataset.code, label: $("[data-k=label]", tr).value.trim() || tr.dataset.code, category: $("[data-k=category]", tr).value };
+        const t = { code: tr.dataset.code, label: $("[data-k=label]", tr).value.trim() || tr.dataset.code, category: $("[data-k=category]", tr).value,
+          per_class: Number($("[data-k=per_class]", tr).value) || 1 };
         if (tr.dataset.custom === "1") {
           const d = $("[data-k=department_id]", tr).value;
           Object.assign(t, { custom: true, department_id: d ? Number(d) : null, active: $("[data-k=active]", tr).checked });

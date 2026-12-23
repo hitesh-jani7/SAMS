@@ -174,14 +174,16 @@
       if (!list.length) { $("#dl").innerHTML = `<p class="muted">No classes recorded in ${esc(S.monthLabel(ym))}.</p>`; return; }
       const days = {};
       list.forEach((x) => { (days[x.date] = days[x.date] || []).push(x); });
-      const done = list.filter((x) => x.status !== "open"), P = done.filter((x) => x.status === "present").length;
-      $("#dl").innerHTML = `<div class="month-total"><b>${P}/${done.length}</b> classes attended in ${esc(S.monthLabel(ym))} (${pctText(pct(P, done.length))})</div>` +
+      // a 2-hour practical counts as 2 attendances
+      const wsum = (a) => a.reduce((n, x) => n + (Number(x.weight) || 1), 0);
+      const done = list.filter((x) => x.status !== "open"), P = wsum(done.filter((x) => x.status === "present")), T = wsum(done);
+      $("#dl").innerHTML = `<div class="month-total"><b>${P}/${T}</b> attendances in ${esc(S.monthLabel(ym))} (${pctText(pct(P, T))})</div>` +
         Object.keys(days).sort().reverse().map((dt) => {
           const items = days[dt], p = items.filter((x) => x.status === "present").length, t = items.filter((x) => x.status !== "open").length;
           const cls = t && p === 0 ? "absent" : p === t ? "present" : "partial";
           return `<div class="day-card ${cls}"><div class="day-head"><b>${fmtDate(dt)}</b><span>${t && p === 0 ? "Absent" : `${p}/${t} attended`}</span></div>
             <ul class="daylist">${items.map((x) => `<li class="${x.status}"><span class="d">${esc(x.time)}</span>
-              <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.group ? " · Gr " + esc(x.group) : ""}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
+              <span class="c">${esc(x.department)} · ${esc(x.type_label)}${x.weight > 1 ? ` (×${x.weight})` : ""}${x.group ? " · Gr " + esc(x.group) : ""}${x.topic ? `<small>${esc(x.topic)}</small>` : ""}</span>
               <span class="s">${x.status === "present" ? "Present" : x.status === "open" ? "Open" : "Absent"}</span></li>`).join("")}</ul></div>`;
         }).join("");
     } catch (e) { $("#dl").innerHTML = `<p class="muted">${esc(S.errMsg(e))}</p>`; }
