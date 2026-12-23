@@ -161,3 +161,8 @@ body.student{background:var(--bg)}
 .flag-card b{color:var(--warn)} .flag-row{border-top:1px solid #efd29b;padding:.5rem 0;display:flex;flex-direction:column;gap:.35rem}
 #sharedCard .flag-row{border-top:1px solid var(--line)}
 .shared-stu{display:inline-flex;align-items:center;gap:.35rem;margin:0 .8rem .3rem 0}
+/* old attendance (before SAMS) */
+.note.warn{background:#fff6e5;border-left-color:#d48a00}
+.note.error{background:#fdecec;border-left-color:#b42318;color:#7a1a12}
+.steps-list{margin:.2rem 0 .8rem 1.1rem;padding:0}
+.steps-list li{margin:.2rem 0}
