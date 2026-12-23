@@ -137,6 +137,7 @@
     { id: "reports", label: "Reports", icon: "▤", roles: ["admin", "faculty", "viewer"] },
     { id: "students", label: "Students & devices", icon: "☺", roles: ["admin"] },
     { id: "groups", label: "Practical groups", icon: "▦", roles: ["admin", "faculty"] },
+    { id: "prior", label: "Old attendance (before SAMS)", icon: "⏮", roles: ["admin", "faculty", "viewer"] },
     { id: "audit", label: "Audit trail", icon: "⚑", roles: ["admin", "faculty", "viewer"] },
     { id: "admin", label: "Administration", icon: "⚙", roles: ["admin"] }
   ];
@@ -186,7 +187,7 @@
     }));
     $("#logout").onclick = logout;
     const sl = $("#shareLink"); if (sl) sl.onclick = (e) => { e.preventDefault(); shareStudentLink(); };
-    const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, groups: viewGroups, audit: viewAudit, admin: viewAdmin };
+    const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, groups: viewGroups, prior: viewPrior, audit: viewAudit, admin: viewAdmin };
     (views[state.tab] || viewAttend)();
   }
 
@@ -611,6 +612,14 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     XLSX.writeFile(wb, S.safeName("SAMS " + sessionTitle(s)) + ".xlsx");
   }
 
+  function priorNote(pr) {
+    if (!pr || !pr.length) return "";
+    const inc = pr.filter((p) => p.included), exc = pr.filter((p) => !p.included);
+    const t = (l) => l.map((p) => `${esc(p.label)} ${fmtDate(p.from)} – ${fmtDate(p.upto)}`).join("; ");
+    return `<p class="small note">${inc.length ? `Includes old attendance from before SAMS: ${t(inc)}. ` : ""}${exc.length ? `Old attendance (${t(exc)}) is <b>not</b> included in this period –
+      choose <b>Cumulative</b> (or a range that covers it) to include it.` : ""}</p>`;
+  }
+
   // Build summary table data from attendance_summary JSON
   function buildSummary(sum) {
     const types = (sum.types || state.types).filter((t) => (sum.totals || {})[t.code] > 0);
@@ -632,7 +641,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       return r;
     });
     const groups = [...new Set(rows.map((r) => r.group).filter(Boolean))].sort();
-    return { types, rows, dept: d, batch: sum.batch, groups };
+    return { types, rows, dept: d, batch: sum.batch, groups, prior: sum.prior || [] };
   }
   // same report limited to one practical group
   function forGroup(B, g) { return g ? { ...B, rows: B.rows.filter((r) => r.group === g), group: g } : B; }
@@ -949,6 +958,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
           <td class="pct ${cls(r.cat.theory.pct, B.dept.theory_threshold)}">${pctText(r.cat.theory.pct)}</td>
           <td class="pct ${cls(r.cat.practical.pct, B.dept.practical_threshold)}">${pctText(r.cat.practical.pct)}</td>
           <td>${r.short ? `<span class="tag absent">Shortage</span>` : `<span class="tag present">Eligible</span>`}</td></tr>`).join("")}</table></div>
+        ${priorNote(Ball.prior)}
         <p class="small muted">P/T = attended / held <b>for that student</b> (whole-batch classes + classes of the student's own practical group).
           Theory % includes ${esc(B.types.filter((t) => t.category !== "practical").map((t) => t.label).join(", ") || "–")};
           Practical % includes ${esc(B.types.filter((t) => t.category === "practical").map((t) => t.label).join(", ") || "–")} (change in Administration).</p>
@@ -1289,6 +1299,165 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
   }
 
   // ================================================================ AUDIT
+  // ================================================================ OLD ATTENDANCE (before SAMS)
+  async function viewPrior() {
+    const main = $("#main");
+    if (needMasters(main)) return;
+    const depts = isViewer() ? viewDepts() : takeDepts();
+    main.innerHTML = `<h1>Old attendance (before SAMS)</h1>
+      <p class="muted">Add the attendance of the months <b>before SAMS started</b> so that students, parents and reports show the
+        <b>cumulative</b> percentage. Upload one Excel file per session type (Theory, Practical, …). The file may have either
+        <b>classes held + classes attended</b> for each student, or a <b>date-wise P/A register</b> – SAMS counts the P and A.</p>
+      <form class="filters card" id="pflt">
+        <label>Department<select name="dept" required>${options(depts, "id", "name", state.me.department_id || (depts[0] || {}).id)}</select></label>
+        <label>Batch${batchSelect()}</label><button class="btn primary">Show</button></form>
+      <div id="pbox"></div>`;
+    $("#pflt").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); loadPrior(Number(f.get("dept")), Number(f.get("batch"))); };
+    $("#pflt").requestSubmit();
+  }
+
+  async function loadPrior(dept, batch) {
+    const box = $("#pbox");
+    box.innerHTML = `<div class="card"><p class="muted">Loading…</p></div>`;
+    let L;
+    try { L = await rpc("prior_list", { p_batch_id: batch, p_department_id: dept }); } catch (e) { box.innerHTML = ""; return toast(S.errMsg(e), "error"); }
+    const edit = canTake(dept);
+    const { data: first } = await sb.from("class_sessions").select("session_date").eq("department_id", dept).eq("batch_id", batch)
+      .eq("status", "closed").order("session_date").limit(1);
+    const firstSams = first && first[0] ? first[0].session_date : null;
+    const dayBefore = (d) => { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() - 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
+    box.innerHTML = `
+      <div class="card"><h2>Uploaded for ${esc(deptName(dept))} · ${esc(batchName(batch))}</h2>
+        ${L.types.length ? `<table class="tbl"><tr><th>Session type</th><th>Period</th><th>Students</th><th>Most classes held</th><th>Average %</th><th></th></tr>
+          ${L.types.map((t) => `<tr><td><b>${esc(t.label)}</b></td><td>${fmtDate(t.from)} – ${fmtDate(t.upto)}</td><td>${t.students}</td><td>${t.held_max}</td>
+            <td>${t.avg_pct ?? "–"}%</td><td class="nowrap"><button class="btn small" data-pv="${esc(t.type)}">View</button>
+            ${edit ? `<button class="btn small danger" data-pd="${esc(t.type)}">Remove</button>` : ""}</td></tr>`).join("")}</table>`
+          : `<p class="muted">Nothing uploaded yet – students' percentages are from SAMS classes only.</p>`}
+      </div>
+      ${edit ? `<div class="card"><h2>Upload old attendance</h2>
+        <ol class="small steps-list">
+          <li>Click <b>Download template</b> – it already has all roll numbers and names of this batch.</li>
+          <li>Fill <b>Classes held</b> and <b>Classes attended</b> for each student (from your register), <i>or</i> upload your own date-wise
+            register with one column per class and P / A in the cells.</li>
+          <li>Choose the session type and the period, then choose the file. You will see a preview before anything is saved.</li></ol>
+        <form id="pup" class="filters">
+          <label>Session type${typeSelect("type", null, dept)}</label>
+          <label>From<input type="date" name="from" required></label>
+          <label>Up to<input type="date" name="upto" required ${firstSams ? `max="${dayBefore(firstSams)}" value="${dayBefore(firstSams)}"` : ""}></label>
+          <label>Excel file<input type="file" name="file" accept=".xlsx,.xls,.csv" required></label>
+          <button class="btn primary">Check file</button>
+          <button type="button" class="btn ghost" id="ptpl">⬇ Download template</button></form>
+        <p class="small muted">${firstSams ? `SAMS classes in this department start on <b>${fmtDate(firstSams)}</b>, so the old period must end on or before
+          <b>${fmtDate(dayBefore(firstSams))}</b> (no class is counted twice). ` : ""}Uploading the same session type again <b>replaces</b> the earlier upload.
+          Old attendance counts in <b>Cumulative</b> reports, the students' and parents' term percentages and shortage alerts – not in month-wise views.</p></div>` : ""}
+      <div class="card"><h2>Upload history</h2>${L.log.length ? `<table class="tbl small"><tr><th>When</th><th>By</th><th>Action</th><th>Type</th><th>Period</th><th>Students</th><th>File</th></tr>
+        ${L.log.map((l) => `<tr><td>${esc(new Date(l.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }))}</td><td>${esc(l.by)}</td>
+          <td>${esc(l.action)}</td><td>${esc(l.type)}</td><td>${l.from ? fmtDate(l.from) + " – " + fmtDate(l.upto) : ""}</td><td>${l.students ?? ""}</td><td>${esc(l.file || "")}</td></tr>`).join("")}</table>`
+        : `<p class="muted small">No uploads yet.</p>`}</div>`;
+    $$("[data-pv]", box).forEach((b) => (b.onclick = async () => {
+      try {
+        const rows = await rpc("prior_detail", { p_batch_id: batch, p_department_id: dept, p_type: b.dataset.pv });
+        modal({ title: `${typeLabel(b.dataset.pv)} – old attendance (${rows.length} students)`, wide: true,
+          body: `<div class="scroll" style="max-height:60vh"><table class="tbl small"><tr><th>Roll</th><th>Name</th><th>Held</th><th>Attended</th><th>%</th></tr>
+            ${rows.map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.full_name)}</td><td>${r.held}</td><td>${r.attended}</td><td>${pctText(pct(r.attended, r.held))}</td></tr>`).join("")}</table></div>` });
+      } catch (e) { toast(S.errMsg(e), "error"); }
+    }));
+    $$("[data-pd]", box).forEach((b) => (b.onclick = () => modal({
+      title: `Remove old ${typeLabel(b.dataset.pd)} attendance?`,
+      body: `<p>The old ${esc(typeLabel(b.dataset.pd))} figures of ${esc(deptName(dept))} · ${esc(batchName(batch))} will no longer be added to the
+        students' percentages. SAMS attendance is not affected. This is recorded in the upload history.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Remove", kind: "danger", onClick: async (c) => {
+        const n = await rpc("prior_delete", { p_batch_id: batch, p_department_id: dept, p_type: b.dataset.pd });
+        toast(`Removed for ${n} students`, "success"); c(); loadPrior(dept, batch); } }]
+    })));
+    if (!edit) return;
+    $("#ptpl").onclick = () => priorTemplate(dept, batch, new FormData($("#pup")).get("type")).catch((e) => toast(S.errMsg(e), "error"));
+    $("#pup").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      if (f.get("from") > f.get("upto")) return toast("'From' must be before 'Up to'", "warn");
+      try { await priorPreview(dept, batch, f.get("type"), f.get("from"), f.get("upto"), f.get("file")); } catch (er) { toast(S.errMsg(er), "error", 8000); }
+    };
+  }
+
+  async function priorTemplate(dept, batch, type) {
+    const { data, error } = await sb.from("students").select("roll_no, full_name").eq("batch_id", batch).eq("status", "active").order("roll_no");
+    if (error) throw error;
+    const aoa = [["Roll No", "Name", "Classes held", "Classes attended"], ...data.map((s) => [s.roll_no, s.full_name, "", ""])];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 14 }, { wch: 16 }];
+    styleRow(ws, 0, 4, XS.head);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Old attendance");
+    XLSX.writeFile(wb, S.safeName(`SAMS old attendance ${deptName(dept)} ${batchName(batch)} ${typeLabel(type)}`) + ".xlsx");
+  }
+
+  // Read an old-attendance Excel: (a) Held / Attended columns, or (b) date-wise register with P / A cells
+  function parsePriorSheet(rows) {
+    const norm = (k) => String(k).toLowerCase().replace(/[^a-z]/g, "");
+    const keys = rows.length ? Object.keys(rows[0]) : [];
+    const rollKey = keys.find((k) => /roll|regno|enrol/.test(norm(k)));
+    if (!rollKey) throw new Error("No 'Roll No' column found in the file.");
+    const nameKey = keys.find((k) => k !== rollKey && /name/.test(norm(k)));
+    const heldKey = keys.find((k) => /held|conducted|delivered|totalclass|total|classes$/.test(norm(k)) && !/attend|present/.test(norm(k)) && k !== rollKey && k !== nameKey);
+    const attKey = keys.find((k) => /attend|present/.test(norm(k)) && !/percent|%/.test(String(k).toLowerCase() + norm(k)));
+    const P = /^(p|present|1|✓|√|y|yes)$/i, A = /^(a|ab|abs|absent|0|x|✗|n|no)$/i;
+    const val = (v) => String(v ?? "").trim();
+    const data = rows.filter((r) => val(r[rollKey])).map((r) => ({ roll_no: val(r[rollKey]), name: nameKey ? val(r[nameKey]) : "" }));
+    if (heldKey && attKey) {
+      rows.filter((r) => val(r[rollKey])).forEach((r, i) => { data[i].held = val(r[heldKey]); data[i].attended = val(r[attKey]); });
+      return { format: `Totals – columns “${heldKey}” and “${attKey}”`, data };
+    }
+    // date-wise register: every other column whose cells are mostly P / A
+    const regCols = keys.filter((k) => {
+      if (k === rollKey || k === nameKey) return false;
+      const vals = rows.map((r) => val(r[k])).filter(Boolean);
+      return vals.length && vals.filter((v) => P.test(v) || A.test(v)).length >= vals.length * 0.8;
+    });
+    if (!regCols.length) throw new Error("Could not read the file. Use the template (Classes held / Classes attended) or a register with P / A in each class column.");
+    const bad = [];
+    rows.filter((r) => val(r[rollKey])).forEach((r, i) => {
+      let h = 0, a = 0;
+      regCols.forEach((k) => { const v = val(r[k]); if (!v || v === "-") return; if (P.test(v)) { h++; a++; } else if (A.test(v)) h++; else bad.push(`${data[i].roll_no}: “${v}” in ${k}`); });
+      data[i].held = h; data[i].attended = a;
+    });
+    return { format: `Date-wise register – ${regCols.length} class columns counted (P = present, A/AB = absent, blank = not applicable)`, data, bad };
+  }
+
+  async function priorPreview(dept, batch, type, from, upto, file) {
+    if (!file || !file.size) throw new Error("Choose the Excel file");
+    const wb = XLSX.read(await file.arrayBuffer());
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
+    const R = parsePriorSheet(rows);
+    if (!R.data.length) throw new Error("No student rows found in the file.");
+    const show = R.data.slice(0, 8);
+    modal({
+      title: `Upload old ${typeLabel(type)} attendance – ${deptName(dept)}`, wide: true,
+      body: `<p><b>${R.data.length}</b> students · period <b>${fmtDate(from)} – ${fmtDate(upto)}</b> · batch ${esc(batchName(batch))}</p>
+        <p class="small">File read as: ${esc(R.format)}</p>
+        ${R.bad && R.bad.length ? `<div class="note warn small">Some cells were not P or A and were ignored: ${esc(R.bad.slice(0, 6).join("; "))}${R.bad.length > 6 ? " …" : ""}</div>` : ""}
+        <table class="tbl small"><tr><th>Roll</th><th>Name</th><th>Held</th><th>Attended</th><th>%</th></tr>
+          ${show.map((r) => `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.name)}</td><td>${esc(r.held)}</td><td>${esc(r.attended)}</td><td>${pctText(pct(Number(r.attended), Number(r.held)))}</td></tr>`).join("")}
+          ${R.data.length > show.length ? `<tr><td colspan="5" class="muted">… and ${R.data.length - show.length} more</td></tr>` : ""}</table>
+        <div id="perr"></div>
+        <p class="small muted">Nothing is saved until you click Upload. If any row has a problem, nothing is saved and the problems are listed here.</p>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Upload", kind: "primary", onClick: async (c, el) => {
+        const res = await rpc("prior_import", { p_batch_id: batch, p_department_id: dept, p_type: type, p_from: from, p_upto: upto,
+          p_rows: R.data.map((r) => ({ roll_no: r.roll_no, held: r.held, attended: r.attended })), p_file: file.name });
+        if (!res.ok) {
+          $("#perr", el).innerHTML = `<div class="note error small"><b>Not saved – please correct ${res.error_count} row(s) in the file:</b><br>${res.errors.map(esc).join("<br>")}${res.error_count > res.errors.length ? "<br>…" : ""}</div>`;
+          return;
+        }
+        c();
+        toast(`Saved old ${typeLabel(type)} attendance for ${res.saved} students${res.replaced ? " (earlier upload replaced)" : ""}.`, "success", 6000);
+        if (res.missing.length) modal({ title: `${res.missing.length} students were not in the file`,
+          body: `<p>These students have no old ${esc(typeLabel(type))} attendance (their % is from SAMS classes only). If they should have, add them to the file and upload it again.</p>
+            <p class="small">${res.missing.map(esc).join("<br>")}</p>` });
+        loadPrior(dept, batch);
+      } }]
+    });
+  }
+
   async function viewAudit() {
     const main = $("#main");
     if (needMasters(main)) return;

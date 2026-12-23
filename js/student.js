@@ -241,6 +241,7 @@
     return `<div class="card dept ${short ? "short" : ""}"><h3>${esc(d.department)}</h3>
       <div class="rings">${ring(th, d.theory_threshold, "Theory")}${ring(pr, d.practical_threshold, "Practical")}</div>
       ${short ? `<p class="warn-text">⚠ Attendance shortage – attend all classes to become eligible.</p>` : ""}
+      ${d.prior ? `<p class="small muted">Includes attendance before SAMS (${S.fmtDate(d.prior.from)} – ${S.fmtDate(d.prior.upto)}).</p>` : ""}
       <table class="tbl small">${d.rows.map((r) => `<tr><td>${esc(r.label)}</td><td>${r.present}/${r.total}</td><td>${pctText(pct(r.present, r.total))}</td></tr>`).join("")}</table></div>`;
   }
 
