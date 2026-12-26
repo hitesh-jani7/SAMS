@@ -166,3 +166,5 @@ body.student{background:var(--bg)}
 .note.error{background:#fdecec;border-left-color:#b42318;color:#7a1a12}
 .steps-list{margin:.2rem 0 .8rem 1.1rem;padding:0}
 .steps-list li{margin:.2rem 0}
+label.inline{display:inline-flex;align-items:center;gap:.4rem;margin-left:1rem}
+label.inline select{width:auto}
