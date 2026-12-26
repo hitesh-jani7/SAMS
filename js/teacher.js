@@ -256,10 +256,11 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
 1. Open this link on *your own phone*: ${link}
 2. Android (Chrome): tap ⋮ → *Add to Home screen / Install app*.
    iPhone (Safari): tap Share → *Add to Home Screen*, then open SAMS from the new icon.
-3. Open SAMS → *New registration* → select batch, enter roll number, the mobile number/email given to the college, and create a password.
+3. Open SAMS → *New registration* → select batch, enter roll number, *the mobile number given to the college*, and create a password. (Email is not accepted.)
 4. This phone becomes your registered device – attendance can be marked only from it.
 5. In class: tap *Scan QR* and scan the code shown on the screen.
-⚠️ Do not register on a friend's phone. Changing your phone later needs teacher approval.`;
+6. Next time, log in with your mobile number and password.
+⚠️ Only mobile phones can be used – not tablets or computers. Do not register on a friend's phone. Changing your phone later needs teacher approval.`;
     const qr = window.qrcode(0, "M"); qr.addData(link); qr.make();
     const svg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
     const copy = async (text, what) => {
@@ -278,7 +279,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
               <a class="btn" id="waBtn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Open in WhatsApp</a></div>
             <div class="btn-row"><button class="btn" id="fsQr">⛶ Show QR full screen</button><button class="btn" id="dlQr">⬇ Download QR image</button></div>
             <p class="small muted">${parent ? "Parents can register only with the parent mobile / email recorded in Students &amp; devices (Parent Mobile / Parent Email columns)."
-              : "Import the student list first (Students &amp; devices). Students can register only if their roll number and mobile/email are on that list."}</p>
+              : "Import the student list first (Students &amp; devices). Students can register only if their roll number and mobile number are on that list."}</p>
           </div></div>`
     });
     $$("[data-who]", m.el).forEach((b) => (b.onclick = () => { m.close(); shareStudentLink(b.dataset.who); }));
@@ -1135,15 +1136,33 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
   async function loadStudents(batch) {
     const list = await rpc("students_overview", { p_batch_id: batch }).catch((e) => { toast(S.errMsg(e), "error"); return []; });
     const reg = list.filter((s) => s.registered).length;
+    const viaEmail = list.filter((s) => s.registered && s.registered_with === "email");
+    const notPhone = list.filter((s) => s.device_kind && s.device_kind !== "phone" && !s.allow_nonphone && s.status === "active");
+    const withTxt = (s) => !s.registered ? "" : s.registered_with === "email" ? `<span class="tag absent">Email</span>`
+      : s.registered_with === "mobile" ? "Mobile" : `<span class="muted" title="Registered before SAMS recorded this; the student has both a mobile and an email in the records">not recorded</span>`;
+    const kindTxt = (s) => s.device_kind === "tablet" ? ` <span class="tag absent">Tablet ⚠</span>` : s.device_kind === "computer" ? ` <span class="tag absent">Computer ⚠</span>` : "";
     const gc = {}; list.forEach((x) => { if (x.status === "active") { const k = x.group || "none"; gc[k] = (gc[k] || 0) + 1; } });
     $("#stuList").innerHTML = `<p class="small">${list.length} students · ${reg} registered · ${list.length - reg} not yet registered ·
       Practical groups: ${Object.keys(gc).length ? Object.entries(gc).sort().map(([k, n]) => `${k === "none" ? "<b>no group</b>" : "Group " + esc(k)}: ${n}`).join(", ") : "–"}
       <span class="muted">(set groups with the "Group" column in Import Excel, or with Edit)</span></p>
-      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Default group</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Phone</th><th>Parent contact</th><th>Parent app</th><th>Status</th><th></th></tr>
-      ${list.map((s) => `<tr data-q="${esc((s.roll_no + " " + s.full_name + " " + (s.mobile || "")).toLowerCase())}" class="${s.status !== "active" ? "dim" : ""}">
+      <p class="small">Registered with email: <b>${viaEmail.length}</b>${viaEmail.length ? ` (${viaEmail.map((x) => esc(x.roll_no)).join(", ")})` : ""}
+        · Registered device is not a phone: <b>${notPhone.length}</b>
+        <label class="inline">Show <select id="sflt"><option value="">all students</option><option value="email">registered with email</option>
+          <option value="notphone">device is not a phone</option><option value="unreg">not yet registered</option><option value="nomob">no mobile number in records</option></select></label></p>
+      ${notPhone.length ? `<div class="card attention"><h2 style="margin:0 0 .3rem">Not on a mobile phone <span class="tag absent">${notPhone.length}</span></h2>
+        <p class="small">These students' registered device is a <b>tablet or computer</b>. It can no longer mark attendance. Ask them to register their own phone:
+          click <b>Reset login/phone</b>, then the student registers on the phone. Use <b>Allow this device</b> only if it really is the student's phone
+          (e.g. a foldable phone that SAMS sees as a tablet).</p>
+        <table class="tbl small">${notPhone.map((x) => `<tr><td>${esc(x.roll_no)} ${esc(x.full_name)}</td><td>${esc(x.device || "")}${kindTxt(x)}</td>
+          <td class="nowrap"><button class="btn small danger" data-rs="${x.id}">Reset login/phone</button>
+          <button class="btn small ghost" data-al="${x.id}">Allow this device</button></td></tr>`).join("")}</table></div>` : ""}
+      <div class="scroll"><table class="tbl"><tr><th>Roll</th><th>Name</th><th>Default group</th><th>Mobile</th><th>Email</th><th>Registered</th><th>Registered with</th><th>Phone</th><th>Parent contact</th><th>Parent app</th><th>Status</th><th></th></tr>
+      ${list.map((s) => `<tr data-q="${esc((s.roll_no + " " + s.full_name + " " + (s.mobile || "")).toLowerCase())}" data-f="${[s.registered && s.registered_with === "email" ? "email" : "",
+          s.device_kind && s.device_kind !== "phone" && !s.allow_nonphone ? "notphone" : "", s.registered ? "" : "unreg", s.mobile ? "" : "nomob"].join(" ")}" class="${s.status !== "active" ? "dim" : ""}">
         <td>${esc(s.roll_no)}</td><td>${esc(s.full_name)}</td><td><b>${esc(s.group || "–")}</b></td><td>${esc(s.mobile || "")}</td><td class="small">${esc(s.email || "")}</td>
         <td>${s.registered ? "✓" : `<span class="muted">no</span>`}</td>
-        <td class="small">${esc(s.device || "")}${s.pending_device ? ` <span class="tag warn">change requested</span>` : ""}</td>
+        <td class="small">${withTxt(s)}</td>
+        <td class="small">${esc(s.device || "")}${kindTxt(s)}${s.allow_nonphone ? ` <span class="tag open" title="Allowed by admin">non-phone allowed</span>` : ""}${s.pending_device ? ` <span class="tag warn">change requested</span>` : ""}</td>
         <td class="small">${esc([s.parent_mobile, s.parent_email].filter(Boolean).join(", ") || "–")}</td>
         <td>${s.parents ? "✓" : `<span class="muted">no</span>`}</td>
         <td>${esc(s.status)}</td>
@@ -1151,6 +1170,17 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
           ${s.registered ? `<button class="btn small ghost" data-rs="${s.id}">Reset login/phone</button>` : ""}
           ${s.parents ? `<button class="btn small ghost" data-rp="${s.id}">Reset parent login</button>` : ""}</td></tr>`).join("")}</table></div>`;
     $$("[data-ed]").forEach((b) => (b.onclick = () => editStudent(list.find((s) => s.id === Number(b.dataset.ed)), batch, () => loadStudents(batch))));
+    $("#sflt").onchange = (e) => { const v = e.target.value; $("#q").value = "";
+      $$("#stuList tr[data-q]").forEach((tr) => (tr.style.display = !v || tr.dataset.f.split(" ").includes(v) ? "" : "none")); };
+    $$("[data-al]").forEach((b) => (b.onclick = () => {
+      const x = list.find((y) => y.id === Number(b.dataset.al));
+      modal({ title: "Allow this device?", body: `<p><b>${esc(x.roll_no)} ${esc(x.full_name)}</b> – ${esc(x.device || "")}</p>
+        <p>Allow only after you have <b>seen that this is the student's own phone</b> (for example a foldable phone that SAMS sees as a tablet).
+        A real tablet should not be allowed – that is how absent students get proxy attendance.</p>
+        <p class="small">You can remove the permission later in Edit.</p>`,
+        actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Allow", kind: "primary", onClick: async (c) => {
+          await rpc("set_allow_nonphone", { p_student: x.id, p_allow: true }); toast("Allowed", "success"); c(); loadStudents(batch); } }] });
+    }));
     $$("[data-rp]").forEach((b) => (b.onclick = () => {
       const s = list.find((x) => x.id === Number(b.dataset.rp));
       modal({ title: "Reset parent login?", body: `<p>The parent account linked to <b>${esc(s.roll_no)} ${esc(s.full_name)}</b> will be removed from this student.
@@ -1162,7 +1192,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     $$("[data-rs]").forEach((b) => (b.onclick = () => {
       const s = list.find((x) => x.id === Number(b.dataset.rs));
       modal({ title: "Reset registration?", body: `<p><b>${esc(s.roll_no)} ${esc(s.full_name)}</b> will be logged out and the registered phone removed.
-        The student must use <b>New registration</b> again (with roll no + mobile/email) on the phone they want to use. Attendance records are not affected.</p>
+        The student must use <b>New registration</b> again (with roll no + mobile number) on <b>their own mobile phone</b>. Attendance records are not affected.</p>
         <p class="small">Use this for forgotten passwords or a lost/changed phone.</p>`,
         actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Reset", kind: "danger", onClick: async (c) => {
           await rpc("reset_student", { p_student: s.id }); toast("Registration reset", "success"); c(); loadStudents(batch); } }] });
@@ -1203,6 +1233,8 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <label>Parent mobile (for the parent app)<input id="e_pm" value="${esc(s ? s.parent_mobile || "" : "")}"></label>
         <label>Parent email<input id="e_pe" value="${esc(s ? s.parent_email || "" : "")}"></label>
         <label>Default practical group (e.g. A, B, C – departments may use their own division)<input id="e_grp" value="${esc(s ? s.group || "" : "")}" maxlength="10"></label>
+        ${s ? `<label class="check"><input type="checkbox" id="e_anp" ${s.allow_nonphone ? "checked" : ""}> Allow a device that SAMS does not recognise as a phone
+          <span class="small muted">(only for the student's own phone, e.g. a foldable phone seen as a tablet – never for a tablet)</span></label>` : ""}
         ${s ? `<label>Status<select id="e_st"><option value="active" ${s.status === "active" ? "selected" : ""}>Active</option><option value="inactive" ${s.status !== "active" ? "selected" : ""}>Inactive (left / transferred)</option></select></label>` : ""}`,
       actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Save", kind: "primary", onClick: async (c, el) => {
         const rec = { full_name: $("#e_name", el).value.trim(), mobile: $("#e_mob", el).value.trim() || null, email: ($("#e_mail", el).value.trim().toLowerCase()) || null,
@@ -1213,6 +1245,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         if (s) res = await sb.from("students").update({ ...rec, status: $("#e_st", el).value }).eq("id", s.id);
         else { const roll = $("#e_roll", el).value.trim(); if (!roll) return toast("Roll No is required", "warn"); res = await sb.from("students").insert({ ...rec, roll_no: roll, batch_id: batch }); }
         if (res.error) return toast(S.errMsg(res.error), "error");
+        if (s && $("#e_anp", el).checked !== !!s.allow_nonphone) await rpc("set_allow_nonphone", { p_student: s.id, p_allow: $("#e_anp", el).checked });
         toast("Saved", "success"); c(); after && after();
       } }]
     });

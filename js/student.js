@@ -57,10 +57,22 @@
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(parts.join("|")));
     return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
   }
+  // Is this a mobile PHONE? (SAMS refuses tablets and computers.) Phones have a touch screen whose
+  // shorter side is below 600 px; tablets (incl. iPads, which may call themselves "Macintosh") are 600 px or more.
+  function deviceKind() {
+    const ua = navigator.userAgent, touch = (navigator.maxTouchPoints || 0) > 0;
+    const short = Math.min(screen.width || 0, screen.height || 0);
+    const iPad = /iPad/.test(ua) || (/Macintosh/.test(ua) && touch);
+    if (iPad) return "tablet";
+    if (!touch) return "computer";
+    return short > 0 && short < 600 ? "phone" : "tablet";
+  }
+  const isPhone = () => deviceKind() === "phone";
+
   async function deviceLabel() {
     const ua = navigator.userAgent, pm = await phoneModel();
     const os = /Android/.test(ua) ? "Android" + (pm.ver ? " " + pm.ver.split(".")[0] : / Android ([\d.]+)/.test(ua) ? " " + / Android ([\d.]+)/.exec(ua)[1] : "")
-      : /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : "Other";
+      : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad" : /iPhone/.test(ua) ? "iPhone" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : "Other";
     const uaModel = ((/Android [\d.]+; ([^;)]+)/.exec(ua) || [])[1] || "").trim();
     const model = pm.model || (uaModel && uaModel !== "K" ? uaModel : "");
     const br = /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /CriOS|Chrome/.test(ua) ? "Chrome" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Safari/.test(ua) ? "Safari" : "Browser";
@@ -131,10 +143,10 @@
   async function refreshDeviceDetails() {
     try {
       if (!st.me || st.me.device !== "active") return;
-      const last = Number(localStorage.getItem("sams_dev_refresh") || 0);
-      if (Date.now() - last < 20 * 3600 * 1000) return;
-      await call("student_device_refresh", { p_label: await deviceLabel(), p_fingerprint: await fingerprint() });
-      localStorage.setItem("sams_dev_refresh", String(Date.now()));
+      const last = Number(localStorage.getItem("sams_dev_refresh") || 0), kind = deviceKind();
+      if (Date.now() - last < 20 * 3600 * 1000 && localStorage.getItem("sams_kind_sent") === kind) return;
+      await call("student_device_refresh", { p_label: await deviceLabel(), p_fingerprint: await fingerprint(), p_kind: kind });
+      localStorage.setItem("sams_dev_refresh", String(Date.now())); localStorage.setItem("sams_kind_sent", kind);
     } catch (e) { /* not important – try again next time */ }
   }
 
@@ -150,16 +162,18 @@
       <div id="installBox"></div>
       ${iOS && !standalone && !inAppBrowser ? `<div class="note small">iPhone: add SAMS to the Home Screen <b>first</b>, then register / log in from the home-screen icon – and always open SAMS from that icon. Otherwise your phone may be treated as a new device.</div>` : ""}
       ${!iOS && !inAppBrowser ? `<div class="note small">Always open SAMS the <b>same way</b> (the SAMS icon or Chrome). Opening it from WhatsApp or another browser makes your phone look like a new device.</div>` : ""}
+      ${!isPhone() ? `<div class="note error small"><b>SAMS works only on your mobile phone.</b> Tablets and computers cannot be registered or used to mark attendance.
+        Please open this link on your phone.</div>` : ""}
       ${inAppBrowser ? `<div class="note small"><b>Login and registration are not possible inside WhatsApp / other apps</b>, because your phone would not be recognised later.
         Open this page in ${iOS ? "Safari" : "Chrome"} (see above), then log in there.</div>` : mode === "login" ? `<form id="f">
-          <label>Mobile number / email / roll no<input name="id" required autocomplete="username"></label>
+          <label>Mobile number (as given to the college)<input name="id" type="tel" inputmode="tel" required autocomplete="username" placeholder="10-digit mobile number"></label>
           <label>Password<input name="pw" type="password" required autocomplete="current-password"></label>
           <button class="btn primary block big">Log in</button></form>
           <p class="small muted">Forgot password or changed phone? Meet your teacher – they will reset your registration.</p>`
         : `<form id="f">
           <label>MBBS batch<select name="batch" required>${options(batches, "id", "name", (batches[0] || {}).id, "Select batch")}</select></label>
           <label>Roll number<input name="roll" required></label>
-          <label>Mobile number or email (as in college records)<input name="contact" required></label>
+          <label>Mobile number (as in college records)<input name="contact" type="tel" inputmode="tel" required placeholder="10-digit mobile number"></label>
           <label>Create password (min 6)<input name="pw" type="password" minlength="6" required autocomplete="new-password"></label>
           <label>Confirm password<input name="pw2" type="password" minlength="6" required autocomplete="new-password"></label>
           <button class="btn primary block big">Register this phone</button></form>
@@ -176,12 +190,12 @@
         let r;
         if (mode === "login") {
           r = await rpc("student_login", { p_identifier: f.get("id"), p_password: f.get("pw"), p_device_id: await deviceId(),
-            p_device_label: await deviceLabel(), p_fingerprint: await fingerprint() });
+            p_device_label: await deviceLabel(), p_fingerprint: await fingerprint(), p_kind: deviceKind() });
           if (!r.ok) throw new Error(r.error);
         } else {
           if (f.get("pw") !== f.get("pw2")) throw new Error("Passwords do not match");
           r = await rpc("student_register", { p_batch_id: Number(f.get("batch")), p_roll_no: f.get("roll"), p_contact: f.get("contact"),
-            p_password: f.get("pw"), p_device_id: await deviceId(), p_device_label: await deviceLabel(), p_fingerprint: await fingerprint() });
+            p_password: f.get("pw"), p_device_id: await deviceId(), p_device_label: await deviceLabel(), p_fingerprint: await fingerprint(), p_kind: deviceKind() });
         }
         st.token = r.token; localStorage.setItem("sams_st_token", r.token);
         if (r.device === "pending") toast(mode === "register"
@@ -205,6 +219,8 @@
     const me = st.me;
     app.innerHTML = `<div class="m-app">
       <header class="m-head"><img src="icons/sams-192.png" alt=""><div><b>SAMS</b><span>${esc(me.name)} · ${esc(me.roll_no)}</span></div></header>
+      ${!isPhone() && !me.allow_nonphone ? `<div class="banner warn">⚠ This is not a mobile phone. Attendance can be marked only from <b>your own mobile phone</b>
+        (not a tablet or computer). If your registered device is a tablet, meet your teacher to register your phone.</div>` : ""}
       ${me.device !== "active" ? `<div class="banner warn">⚠ SAMS does not recognise this phone/browser as your registered device${me.device === "pending" ? " – a change request is waiting for approval" : ""}. You can view attendance but cannot mark it.
         <br><small>${me.device_note ? "This phone looks like a phone already registered to another student. Please meet your teacher – each student must use their own phone."
           : "Same phone as before? You probably opened SAMS from WhatsApp, another browser, or (iPhone) Safari instead of the home-screen icon. Next time open SAMS from the place you registered. Your teacher / admin can approve this request."}</small></div>` : ""}
@@ -220,7 +236,7 @@
   // ---------- home ----------
   async function vHome() {
     const v = $("#view");
-    v.innerHTML = `<button class="scan-btn" id="scan" ${st.me.device !== "active" ? "disabled" : ""}><span>⌖</span>Scan QR to mark attendance</button>
+    v.innerHTML = `<button class="scan-btn" id="scan" ${st.me.device !== "active" || (!isPhone() && !st.me.allow_nonphone) ? "disabled" : ""}><span>⌖</span>Scan QR to mark attendance</button>
       <div id="sum"><p class="muted center">Loading your attendance…</p></div><div id="installBox"></div>`;
     $("#scan").onclick = openScanner;
     drawInstall();
@@ -333,7 +349,7 @@
     res.innerHTML = `<div class="spinner"></div><p>Marking attendance…</p>`;
     document.body.appendChild(res);
     let r;
-    try { r = await call("mark_attendance", { p_qr: text }); } catch (e) { r = { ok: false, message: S.errMsg(e) }; }
+    try { r = await call("mark_attendance", { p_qr: text, p_kind: deviceKind() }); } catch (e) { r = { ok: false, message: S.errMsg(e) }; }
     if (navigator.vibrate) navigator.vibrate(r.ok ? 120 : [80, 60, 80]);
     res.className = "result-overlay " + (r.ok ? "ok" : "bad");
     res.innerHTML = `<div class="big-icon">${r.ok ? "✓" : "✕"}</div><h2>${esc(r.message)}</h2>
