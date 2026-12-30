@@ -1,4 +1,4 @@
-/* SAMS - Teacher / Admin dashboard */
+/* SAMS - Teacher / Admin dashboard - VERSION 14 (30 Dec 2026: passwords) */
 (function () {
   const S = window.SAMS;
   const { sb, $, $$, esc, toast, modal, rpc, options, pct, pctText, fmtDate, fmtDateTime } = S;
@@ -295,7 +295,8 @@
           ${isViewer() ? "" : `<a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student / parent link</a>`}</nav>
         <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(ROLE_LABEL[role()] || role())}
           ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : isViewer() ? " · All departments" : ""}</span>
-          <button class="btn ghost small" id="chpw">Change password</button> <button class="btn ghost small" id="logout">Log out</button></div>
+          <button class="btn ghost small" id="chpw">Change password</button> <button class="btn ghost small" id="logout">Log out</button>
+          <span class="small" style="opacity:.6;display:block;margin-top:.3rem">SAMS version 14</span></div>
       </aside>
       <main id="main"></main></div>`;
     $$("[data-tab]").forEach((a) => (a.onclick = (e) => {
