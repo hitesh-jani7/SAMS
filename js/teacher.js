@@ -10,9 +10,28 @@
   };
 
   // ================================================================ boot
+  // Password-reset links from the email open SAMS with "#...type=recovery" (or an error if the link expired)
+  const RECOVERY = /type=recovery/.test(location.hash);
+  const LINK_ERR = /error_code=([^&]+)/.exec(location.hash);
+  let recoveryShown = false;
+
   async function boot() {
     S.registerSW();
     if (!S.configured) return renderNotConfigured();
+    sb.auth.onAuthStateChange((ev) => { if (ev === "PASSWORD_RECOVERY" && !recoveryShown) renderNewPassword("recovery"); });
+    if (LINK_ERR) {
+      history.replaceState(null, "", location.pathname + location.search);
+      return renderLogin("This password-reset link has expired or was already used. Click \u201cForgot password?\u201d to get a new link, or ask the SAMS administrator for a temporary password.");
+    }
+    if (RECOVERY) {
+      for (let i = 0; i < 20 && !recoveryShown; i++) {     // wait until the link has signed the user in
+        const { data } = await sb.auth.getSession();
+        if (data.session) return recoveryShown || renderNewPassword("recovery");
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (!recoveryShown) return renderLogin("The password-reset link could not be used. Please request a new one.");
+      return;
+    }
     const { data } = await sb.auth.getSession();
     if (!data.session) return renderLogin();
     await afterLogin();
@@ -32,6 +51,7 @@
     if (!me) return renderCompleteProfile(u.user);
     state.me = me;
     if (me.status !== "active") return renderPending(me);
+    if (me.must_change_password) return renderNewPassword("forced");
     await loadMasters();
     renderShell();
   }
@@ -60,10 +80,12 @@
         <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
         <button class="btn primary block">Log in</button>
       </form>
+      <p class="small"><a href="#" id="toForgot">Forgot password?</a></p>
       <p class="small">New faculty? <a href="#" id="toSignup">Create a faculty account</a></p>
       <p class="small muted">Students: open <a href="student.html">student.html</a> on your phone.</p>
     </div>`;
     $("#toSignup").onclick = (e) => { e.preventDefault(); renderSignup(); };
+    $("#toForgot").onclick = (e) => { e.preventDefault(); renderForgot(); };
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -71,6 +93,102 @@
       if (error) return toast(S.errMsg(error), "error");
       afterLogin();
     };
+  }
+
+  // ---------------------------------------------------------------- passwords
+  function renderForgot() {
+    app.innerHTML = `<div class="auth-card">
+      <img src="icons/sams-192.png" class="logo" alt="SAMS">
+      <h1>Forgot password</h1>
+      <p class="small muted">Enter the email of your SAMS faculty account. A link to set a new password will be sent to it.</p>
+      <form id="f"><label>Email<input name="email" type="email" required autocomplete="username"></label>
+        <button class="btn primary block">Send reset link</button></form>
+      <div class="note small"><b>No email?</b> Check the Spam folder. If it still does not arrive, ask the SAMS administrator to give you a
+        <b>temporary password</b> (Administration → Staff accounts). You will choose your own password after logging in with it.</div>
+      <p class="small"><a href="#" id="back">Back to login</a></p></div>`;
+    $("#back").onclick = (e) => { e.preventDefault(); renderLogin(); };
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault();
+      const email = new FormData(e.target).get("email").trim();
+      const btn = $("#f button"); btn.disabled = true;
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+      btn.disabled = false;
+      if (error) {
+        const m = S.errMsg(error);
+        return toast(/rate limit/i.test(m) ? "Too many reset emails were sent in the last hour. Try again later, or ask the administrator for a temporary password." : m, "error", 8000);
+      }
+      renderLogin(`If ${email} has a SAMS account, an email with a reset link has been sent. Open the link on this computer (check Spam too). The link works once.`);
+    };
+  }
+
+  // mode: "recovery" (opened from the email link) or "forced" (after a temporary password from the administrator)
+  function renderNewPassword(mode) {
+    recoveryShown = true;
+    app.innerHTML = `<div class="auth-card">
+      <img src="icons/sams-192.png" class="logo" alt="SAMS">
+      <h1>Set a new password</h1>
+      <p class="small muted">${mode === "forced" ? "You logged in with a temporary password from the administrator. Please choose your own password now." : "Choose a new password for your SAMS faculty account."}</p>
+      <form id="f">
+        <label>New password (min 8 characters)<input name="p1" type="password" minlength="8" required autocomplete="new-password"></label>
+        <label>Repeat new password<input name="p2" type="password" minlength="8" required autocomplete="new-password"></label>
+        <button class="btn primary block">Save new password</button></form>
+      ${mode === "forced" ? `<p class="small"><a href="#" id="lo">Log out</a></p>` : ""}</div>`;
+    const lo = $("#lo"); if (lo) lo.onclick = (e) => { e.preventDefault(); logout(); };
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      if (f.get("p1") !== f.get("p2")) return toast("The two passwords are not the same", "warn");
+      const { error } = await sb.auth.updateUser({ password: f.get("p1") });
+      if (error) return toast(/different from the old/i.test(S.errMsg(error)) ? "Please choose a password different from the old one." : S.errMsg(error), "error", 7000);
+      try { await rpc("staff_password_changed"); } catch (er) { /* account may still be pending */ }
+      history.replaceState(null, "", location.pathname + location.search);
+      toast("Password changed. Use the new password next time you log in.", "success", 6000);
+      afterLogin();
+    };
+  }
+
+  // logged-in staff member changes own password (current password is checked first)
+  function changePasswordModal() {
+    modal({
+      title: "Change password",
+      body: `<label>Current password<input id="cp0" type="password" autocomplete="current-password"></label>
+        <label>New password (min 8 characters)<input id="cp1" type="password" minlength="8" autocomplete="new-password"></label>
+        <label>Repeat new password<input id="cp2" type="password" minlength="8" autocomplete="new-password"></label>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Change password", kind: "primary", onClick: async (c, el) => {
+        const p0 = $("#cp0", el).value, p1 = $("#cp1", el).value, p2 = $("#cp2", el).value;
+        if (p1.length < 8) return toast("The new password must have at least 8 characters", "warn");
+        if (p1 !== p2) return toast("The two new passwords are not the same", "warn");
+        if (p1 === p0) return toast("The new password must be different from the current one", "warn");
+        const chk = await sb.auth.signInWithPassword({ email: state.me.email, password: p0 });
+        if (chk.error) return toast("Current password is not correct", "error");
+        const { error } = await sb.auth.updateUser({ password: p1 });
+        if (error) return toast(S.errMsg(error), "error");
+        try { await rpc("staff_password_changed"); } catch (er) { /* ignore */ }
+        toast("Password changed", "success"); c();
+      } }]
+    });
+  }
+
+  // administrator gives a staff member a temporary password (no email needed)
+  function tempPasswordModal(u) {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    const rnd = crypto.getRandomValues(new Uint32Array(10));
+    const gen = Array.from(rnd, (n) => chars[n % chars.length]).join("");
+    modal({
+      title: `Temporary password – ${u.full_name}`,
+      body: `<p class="small">Use this when <b>${esc(u.full_name)}</b> (${esc(u.email)}) has forgotten the password. Give the temporary password to them
+        <b>in person or by phone</b>. At the next login SAMS will ask them to choose their own password. They are logged out on other devices.</p>
+        <label>Temporary password<input id="tp" value="${gen}" minlength="8"></label>`,
+      actions: [{ label: "Cancel", kind: "ghost", onClick: (c) => c() }, { label: "Set temporary password", kind: "primary", onClick: async (c, el) => {
+        const pw = $("#tp", el).value.trim();
+        if (pw.length < 8) return toast("At least 8 characters", "warn");
+        await rpc("admin_set_staff_password", { p_user: u.user_id, p_password: pw });
+        c();
+        modal({ title: "Temporary password set", body: `<p>Tell <b>${esc(u.full_name)}</b>:</p>
+          <p>Email: <b>${esc(u.email)}</b><br>Temporary password: <b class="mono" style="font-size:1.2em">${esc(pw)}</b></p>
+          <p class="small muted">They must change it at the first login. This action is recorded (the password itself is not stored).</p>` });
+      } }]
+    });
   }
 
   async function renderSignup() {
@@ -177,7 +295,7 @@
           ${isViewer() ? "" : `<a href="#" id="shareLink" class="share-link"><span>⇪</span>Share student / parent link</a>`}</nav>
         <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(ROLE_LABEL[role()] || role())}
           ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : isViewer() ? " · All departments" : ""}</span>
-          <button class="btn ghost small" id="logout">Log out</button></div>
+          <button class="btn ghost small" id="chpw">Change password</button> <button class="btn ghost small" id="logout">Log out</button></div>
       </aside>
       <main id="main"></main></div>`;
     $$("[data-tab]").forEach((a) => (a.onclick = (e) => {
@@ -186,6 +304,7 @@
       state.tab = a.dataset.tab; renderShell();
     }));
     $("#logout").onclick = logout;
+    $("#chpw").onclick = changePasswordModal;
     const sl = $("#shareLink"); if (sl) sl.onclick = (e) => { e.preventDefault(); shareStudentLink(); };
     const views = { attend: viewAttend, sessions: viewSessions, reports: viewReports, students: viewStudents, groups: viewGroups, prior: viewPrior, audit: viewAudit, admin: viewAdmin };
     (views[state.tab] || viewAttend)();
@@ -1617,7 +1736,10 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
           <td><select data-k="role">${[["faculty", "Faculty"], ["viewer", "Dean office viewer"], ["admin", "Admin"]].map(([v, l]) =>
             `<option value="${v}" ${u.role === v ? "selected" : ""}>${l}</option>`).join("")}</select></td>
           <td><select data-k="status">${["pending", "active", "disabled"].map((x) => `<option ${u.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></td>
-          <td><button class="btn small" data-save>Save</button></td></tr>`).join("")}</table></div>
+          <td class="nowrap"><button class="btn small" data-save>Save</button>
+            ${u.user_id !== state.me.user_id ? `<button class="btn small ghost" data-tpw="${u.user_id}" title="For a staff member who forgot the password">Temporary password</button>` : ""}</td></tr>`).join("")}</table>
+        <p class="small muted"><b>Forgot password?</b> Staff can use \u201cForgot password?\u201d on the login page (reset link by email), or you can give them a
+          <b>Temporary password</b> here – they must choose their own password at the next login.</p></div>
       <div class="card"><h2>Settings</h2>
         <div class="grid3">
           <label>Institution name<input id="s_inst" value="${esc(st.institution_name || "")}"></label>
@@ -1656,6 +1778,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       toast("Saved", "success"); viewAdmin();
     }));
     bindTable("#dt", "departments"); bindTable("#bt", "batches");
+    $$("#st [data-tpw]").forEach((b) => (b.onclick = () => tempPasswordModal(staff.find((x) => x.user_id === b.dataset.tpw))));
     $$("#st [data-save]").forEach((b) => (b.onclick = async () => {
       const tr = b.closest("tr"); const v = rowVals(tr);
       if (v.role === "faculty" && !v.department_id) return toast("Choose a department for this faculty account.", "warn", 5000);
