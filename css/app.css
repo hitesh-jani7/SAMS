@@ -168,3 +168,5 @@ body.student{background:var(--bg)}
 .steps-list li{margin:.2rem 0}
 label.inline{display:inline-flex;align-items:center;gap:.4rem;margin-left:1rem}
 label.inline select{width:auto}
+.mono{font-family:ui-monospace,Consolas,monospace;letter-spacing:.05em}
+.who .btn.small{margin-top:.3rem}
