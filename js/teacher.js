@@ -1,4 +1,4 @@
-/* SAMS - Teacher / Admin dashboard - VERSION 14 (30 Dec 2026: passwords) */
+/* SAMS - Teacher / Admin dashboard - VERSION 15 (1 Jan 2027: live roll-number grid) */
 (function () {
   const S = window.SAMS;
   const { sb, $, $$, esc, toast, modal, rpc, options, pct, pctText, fmtDate, fmtDateTime } = S;
@@ -296,7 +296,7 @@
         <div class="who"><b>${esc(state.me.full_name)}</b><span>${esc(ROLE_LABEL[role()] || role())}
           ${state.me.department_id ? " · " + esc(deptName(state.me.department_id)) : isViewer() ? " · All departments" : ""}</span>
           <button class="btn ghost small" id="chpw">Change password</button> <button class="btn ghost small" id="logout">Log out</button>
-          <span class="small" style="opacity:.6;display:block;margin-top:.3rem">SAMS version 14</span></div>
+          <span class="small" style="opacity:.6;display:block;margin-top:.3rem">SAMS version 15</span></div>
       </aside>
       <main id="main"></main></div>`;
     $$("[data-tab]").forEach((a) => (a.onclick = (e) => {
@@ -530,11 +530,28 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
         <div class="count"><b id="cPresent">0</b><span>present of <b id="cTotal">–</b></span></div>
       </div>
       <div class="live-body">
+        <div class="live-stage" id="stage">
         <div class="qr-panel" id="qrPanel">
           <div id="qr" class="qr"></div>
           <div class="bar"><div id="bar"></div></div>
           <p class="qr-hint">Open <b>SAMS Student</b> → <b>Scan QR</b>. Code refreshes every ${s.qr_interval_sec} s.</p>
           <button class="btn ghost small" id="fs">⛶ Full screen (best for large halls)</button>
+        </div>
+        <div class="rgrid" id="rgrid">
+          <button class="rg-tab" id="rgOpen" title="Show roll numbers"><span>▦ Roll numbers</span><b id="rgTabCount">0</b></button>
+          <div class="rg-panel">
+            <div class="rg-head"><b>Roll numbers</b> <span class="rg-count"><b id="rgP">0</b>/<span id="rgT">0</span> scanned</span>
+              <button class="rg-btn" id="rgHide" title="Minimise (the QR code becomes bigger)">✕</button></div>
+            <div class="rg-tools">
+              <select id="rgFilter" title="Which students to show"><option value="all">All students</option><option value="left">Not yet scanned</option></select>
+              <label class="rg-chk" title="Show only the last 3 digits of the roll number"><input type="checkbox" id="rgShort"> last 3 digits</label>
+              <button class="rg-btn" id="rgSmall" title="Smaller boxes">A−</button><button class="rg-btn" id="rgBig" title="Bigger boxes">A+</button>
+            </div>
+            <div class="rg-boxes" id="rgBoxes"></div>
+            <div class="rg-legend"><span class="rg-box">123</span> not yet <span class="rg-box on">123</span> scanned (QR)
+              <span class="rg-box on man">123</span> entered by teacher</div>
+          </div>
+        </div>
         </div>
         <div class="live-side">
           <div class="btn-col">
@@ -547,7 +564,9 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
           <h3>Recently marked</h3><ol id="recent" class="recent"></ol>
         </div>
       </div></div>`;
-    $("#fs").onclick = () => { const p = $("#qrPanel"); (p.requestFullscreen || p.webkitRequestFullscreen).call(p); };
+    // full screen shows the QR code AND the roll-number grid (the grid can be minimised to make the QR bigger)
+    $("#fs").onclick = () => { const p = $("#stage"); (p.requestFullscreen || p.webkitRequestFullscreen).call(p); };
+    setupRollGrid();
     $("#min").onclick = () => { stopLive(); renderShell(); };
     $("#close").onclick = closeLive;
     $("#rnd").onclick = randomCheck;
@@ -556,7 +575,57 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
     clearInterval(L.timer); clearInterval(L.poll);
     L.win = null;
     L.timer = setInterval(tickQR, 250); tickQR();
-    L.poll = setInterval(refreshRoster, 3000); refreshRoster();
+    L.poll = setInterval(refreshRoster, 2000); refreshRoster();
+  }
+
+  // ---------- live roll-number grid: a box per student, turns green as soon as the student has scanned
+  const RG_KEY = "sams_rollgrid";
+  const rgPrefs = () => { try { return Object.assign({ open: true, size: 3, short: null, filter: "all" }, JSON.parse(localStorage.getItem(RG_KEY) || "{}")); } catch (e) { return { open: true, size: 3, short: null, filter: "all" }; } };
+  const rgSave = (p) => { try { localStorage.setItem(RG_KEY, JSON.stringify(p)); } catch (e) { /* ignore */ } };
+  function setupRollGrid() {
+    const p = rgPrefs(), g = $("#rgrid");
+    const apply = () => {
+      g.classList.toggle("collapsed", !p.open);
+      g.style.setProperty("--bw", [40, 48, 58, 70, 86, 104][p.size] + "px");
+      $("#rgFilter").value = p.filter;
+      if (p.short !== null) $("#rgShort").checked = p.short;
+      rgSave(p); drawRollGrid(true);
+    };
+    $("#rgOpen").onclick = () => { p.open = true; apply(); };
+    $("#rgHide").onclick = () => { p.open = false; apply(); };
+    $("#rgSmall").onclick = () => { p.size = Math.max(0, p.size - 1); apply(); };
+    $("#rgBig").onclick = () => { p.size = Math.min(5, p.size + 1); apply(); };
+    $("#rgFilter").onchange = (e) => { p.filter = e.target.value; apply(); };
+    $("#rgShort").onchange = (e) => { p.short = e.target.checked; apply(); };
+    apply();
+  }
+  function drawRollGrid(force) {
+    const L = state.live, box = $("#rgBoxes");
+    if (!L || !box || !L.roster) return;
+    const p = rgPrefs(), list = L.roster.slice().sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no), undefined, { numeric: true }));
+    // default for "last 3 digits": on when all roll numbers are long and start alike (e.g. 2026001 … 2026125)
+    if (p.short === null) {
+      const r = list.map((x) => String(x.roll_no));
+      const auto = r.length > 0 && r.every((x) => x.length >= 6 && x.slice(0, -3) === r[0].slice(0, -3));
+      $("#rgShort").checked = auto;
+    }
+    const short = $("#rgShort").checked;
+    const present = list.filter((x) => x.status === "present");
+    $("#rgP").textContent = present.length; $("#rgT").textContent = list.length;
+    $("#rgTabCount").textContent = `${present.length}/${list.length}`;
+    const key = list.map((x) => x.id + (x.status === "present" ? "p" : "") + (x.method || "")).join(",") + "|" + short + p.filter;
+    if (!force && box.dataset.key === key) return;            // nothing changed: no redraw (no flicker)
+    const before = new Set((box.dataset.on || "").split(",").filter(Boolean));
+    box.dataset.key = key; box.dataset.on = present.map((x) => x.id).join(",");
+    const shown = p.filter === "left" ? list.filter((x) => x.status !== "present") : list;
+    box.innerHTML = shown.length ? shown.map((x) => {
+      const on = x.status === "present", man = on && x.method && x.method !== "qr";
+      const label = short ? String(x.roll_no).slice(-3) : x.roll_no;
+      const tip = `${x.roll_no} ${x.full_name}${on ? " – " + (man ? x.method + " entry " : "scanned ") + fmtDateTime(x.marked_at).split(", ").pop() : " – not yet"}`;
+      return `<span class="rg-box${on ? " on" : ""}${man ? " man" : ""}${on && box.dataset.first && !before.has(String(x.id)) ? " new" : ""}" title="${esc(tip)}" data-n="${esc(tip)}">${esc(label)}</span>`;
+    }).join("") : `<p class="small muted">${p.filter === "left" ? "Everyone has scanned ✓" : "No students"}</p>`;
+    box.dataset.first = "1";
+    $$(".rg-box", box).forEach((b) => (b.onclick = () => toast(b.dataset.n, "info", 2500)));
   }
 
   async function tickQR() {
@@ -582,6 +651,7 @@ More than one child in the college? Use *Profile → Add child*.` : `*SAMS – A
       L.roster = r.students;
       drawFlags(r.flags || [], L.s, $("#flagBox"), refreshRoster);
       const present = L.roster.filter((x) => x.status === "present");
+      drawRollGrid();
       $("#cPresent").textContent = present.length;
       $("#cTotal").textContent = L.roster.length;
       const recent = present.slice().sort((a, b) => (b.marked_at || "").localeCompare(a.marked_at || "")).slice(0, 14);
